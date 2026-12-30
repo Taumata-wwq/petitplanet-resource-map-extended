@@ -525,7 +525,7 @@ def _star_client_row(snap, r, addr, kp=None):
             "rule_id": int(v.get("RuleId") or 0),
             "duration": dur,
             "type_raw": _enum_i32(snap, r, addr, kp, "Type"),
-            "expire_ts": start + dur if start and dur else 0,
+            "expire_ts": start + dur * 60 if start and dur else 0,
         }
     except Exception:
         return None
@@ -559,7 +559,6 @@ def _collect_star_tracking_ids(snap, r, kps, hits):
 
 _STAR_PROFILE_SYMBOL = 0xb49edac426af2930
 _STAR_LEVEL_THRESHOLDS = (0, 4, 10, 16, 25, 34, 46, 58)
-_STAR_DAILY_MAX = 3
 
 
 def _find_star_profile_class(snap, r):
@@ -656,8 +655,7 @@ def _collect_star_profile(snap, r):
                     "rider_level": u32(92),
                     "total_finish_count": int(total_count),
                     "total_money": i32(116),
-                    "daily_finish_count": u32(104),
-                    "today_money": u32(120),
+                    "daily_accept_count": u32(120),
                     "universe_count": i32(88),
                     "next_refresh_ts": u32(112),
                     "claimed_levels": claimed,
@@ -672,6 +670,21 @@ def _collect_star_profile(snap, r):
         return best[1] if best else None
     except Exception:
         return None
+
+
+def _star_order_earn_money(o):
+    reward = int(o.get("reward") or 0)
+    fee = int(o.get("extra_fee") or 0)
+    start = int(o.get("start_time") or 0)
+    dur = int(o.get("duration") or 0)
+    comp = int(o.get("complete_time") or 0)
+    if comp and start and dur and comp > start + dur * 60:
+        fee //= 2
+    return reward + fee
+
+
+def _star_daily_max(level):
+    return 2 if int(level or 0) == 1 else 3
 
 
 def _star_next_level_remaining(level, total_count):
@@ -749,16 +762,20 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
             exp = 0
         return not (exp > 0 and ref_now > 0 and exp <= ref_now)
     profile_ids = set(int(x) for x in ((profile or {}).get("available_order_ids") or []))
+
+    def _open_order(o):
+        return (
+            not o.get("complete_time") and not o.get("is_submitting")
+            and int(o.get("status_raw") or 0) == 0
+            and int(o["order_id"]) not in completed_ids
+            and int(o["order_id"]) not in tracking_ids
+            and _not_expired(o)
+        )
     if profile_ids:
-        available_orders = [o for o in client_orders if int(o["order_id"]) in profile_ids]
+        available_orders = [o for o in client_orders if int(o["order_id"]) in profile_ids and _open_order(o)]
     else:
         # 仅保留“能接到的订单”：无完成记录、未提交、未过期，也不在已接配送追踪中的订单。
-        available_orders = [
-            o for o in client_orders
-            if o["order_id"] not in completed_ids and not o["complete_time"]
-            and not o["is_submitting"] and o["order_id"] not in tracking_ids
-            and _not_expired(o)
-        ]
+        available_orders = [o for o in client_orders if _open_order(o)]
     raw_next = int(best.get("next_refresh_raw") or 0)
     prof_next = int((profile or {}).get("next_refresh_ts") or 0)
     if prof_next > 1000000000:
@@ -776,8 +793,7 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
         hist0 = best.get("history") or {}
         total_finish = int(hist0.get("totalCount") or hist0.get("total_count") or 0)
         total_money = int(hist0.get("totalMoney") or hist0.get("total_money") or 0)
-    daily_finish = int((profile or {}).get("daily_finish_count") or 0)
-    today_money = int((profile or {}).get("today_money") or 0)
+    daily_accept = int((profile or {}).get("daily_accept_count") or best.get("daily_accept_count") or 0)
     universe_count = int((profile or {}).get("universe_count") or 0)
     claimed_levels = (profile or {}).get("claimed_levels") or best.get("claimed_levels") or []
     history = ({"universeCount": universe_count, "totalMoney": total_money, "totalCount": total_finish}
@@ -796,7 +812,6 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
                 int(prev.get("rider_level") or 0) == level
                 and int(prev.get("total_finish_count") or 0) == total_finish
                 and int(prev.get("total_money") or 0) == total_money
-                and int(prev.get("daily_finish_count") or 0) == daily_finish
             )
             if same_cycle and same_progress:
                 prev_client = [o for o in (prev.get("client_orders") or [])
@@ -813,16 +828,21 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
                         except Exception:
                             pass
                     if profile_ids:
-                        available_orders = [o for o in client_orders if int(o["order_id"]) in profile_ids]
+                        available_orders = [o for o in client_orders if int(o["order_id"]) in profile_ids and _open_order(o)]
                         if not available_orders:
-                            available_orders = [o for o in prev_avail if int(o["order_id"]) in profile_ids]
+                            available_orders = [o for o in prev_avail if int(o["order_id"]) in profile_ids and _open_order(o)]
                     else:
-                        available_orders = [
-                            o for o in (prev_avail or client_orders)
-                            if int(o["order_id"]) not in completed_ids and not o.get("complete_time")
-                            and not o.get("is_submitting") and int(o["order_id"]) not in tracking_ids
-                            and _not_expired(o)
-                        ]
+                        available_orders = [o for o in (prev_avail or client_orders) if _open_order(o)]
+    day_start, day_end = pe._game_day_bounds(ref_now)
+    completed_today = [
+        o for o in client_orders
+        if int(o.get("complete_time") or 0) > 0
+        and day_start <= int(o.get("complete_time") or 0) < day_end
+    ]
+    daily_finish = len(completed_today)
+    today_money = sum(_star_order_earn_money(o) for o in completed_today)
+    daily_accept = max(daily_accept, daily_finish)
+    daily_max = _star_daily_max(level)
     available_orders.sort(key=lambda o: (
         -(int(o.get("reward") or 0) + int(o.get("extra_fee") or 0)),
         -int(o.get("start_time") or 0), int(o.get("order_id") or 0)))
@@ -834,8 +854,8 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
         "rider_max_level": 8,
         "next_level_remaining": _star_next_level_remaining(level, total_finish),
         "daily_finish_count": daily_finish,
-        "daily_max_count": _STAR_DAILY_MAX,
-        "daily_accept_count": daily_finish,
+        "daily_max_count": daily_max,
+        "daily_accept_count": daily_accept,
         "total_finish_count": total_finish,
         "today_money": today_money,
         "total_money": total_money,
