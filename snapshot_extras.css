@@ -307,6 +307,12 @@ button.pp-gift-item:hover{border-color:var(--accent);background:var(--hover)}
 .pp-set-check{display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.45;margin:6px 0;cursor:pointer}
 .pp-set-check input{margin-top:2px;accent-color:var(--accent)}
 .pp-set-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.pp-update-current{font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:6px;margin-bottom:2px}
+.pp-update-current b{color:var(--text);font-weight:700;font-variant-numeric:tabular-nums}
+.pp-update-status{font-size:11.5px;line-height:1.5;color:var(--muted);min-height:18px;margin-top:4px;word-break:break-word}
+.pp-update-status.ok{color:var(--accent);font-weight:700}
+.pp-update-status.error{color:#b3402f;font-weight:700}
+.pp-update-actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .pp-set-card.wide{grid-column:1/-1}
 .pp-set-colorrow{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 6px;font-size:12px}
 .pp-accent-current{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

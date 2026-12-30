@@ -37,12 +37,14 @@ namespace PetitPlanetMap
         public bool window_maximized { get; set; } = false;
         public string accent_preset { get; set; } = "green";
         public string accent_custom { get; set; } = "#7B5EA7";
+        public bool auto_check_update { get; set; } = false;
         public UiPrefs ui { get; set; } = new UiPrefs();
     }
 
     public partial class App : Application
     {
         public static App Instance => (App)Current;
+        public const string AppVersion = "v1.1.2-5";
 
         public string Root { get; } = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
         public string StateDir => Path.Combine(Root, "state");

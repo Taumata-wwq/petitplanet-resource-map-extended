@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import glob
 import field_audit
 import capture_diagnostics as diag
+import update_manager
 
 def _log(*args, **kwargs):
     """Never let a closed/blocked stdout pipe break capture or the HTTP API."""
@@ -1453,6 +1454,15 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/theme":
                 self._json(200, {"theme": read_theme()})
                 return
+            if path == "/api/update/check":
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(self.path).query)
+                force = (qs.get("force") or ["0"])[0] in ("1", "true", "yes")
+                try:
+                    self._json(200, update_manager.check_update(force=force))
+                except update_manager.UpdateError as exc:
+                    self._json(502, {"ok": False, "error": str(exc)})
+                return
             if path == "/api/quality":
                 self._file(QUALITY, "application/json; charset=utf-8", cache=True)
                 return
@@ -1550,6 +1560,20 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(400, {"ok": False, "error": "invalid_theme"})
                     return
                 self._json(200, {"ok": True, "theme": body.get("theme")})
+                return
+            if path == "/api/update/prepare":
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if 0 < n < 8192 else b"{}"
+                try:
+                    body = json.loads(raw.decode("utf8") or "{}")
+                except Exception:
+                    self._json(400, {"ok": False, "error": "bad_json"})
+                    return
+                version = body.get("version") if isinstance(body, dict) else None
+                try:
+                    self._json(200, update_manager.prepare_update(version=version))
+                except update_manager.UpdateError as exc:
+                    self._json(502, {"ok": False, "error": str(exc)})
                 return
             if path == "/api/wildlife":
                 n = int(self.headers.get("Content-Length") or 0)

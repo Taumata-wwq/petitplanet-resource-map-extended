@@ -85,6 +85,7 @@ namespace PetitPlanetMap
         private bool _starting;
 
         private bool _polling;
+        private bool _installingUpdate;
         private bool _manualBusy;
         private bool _capturing;
         private bool _autoOn;
@@ -332,6 +333,10 @@ namespace PetitPlanetMap
                 {
                     ApplyAppSettingsFromPage(Json.GetObject(msg, "settings") ?? msg);
                 }
+                else if (type == "installUpdate")
+                {
+                    _ = InstallUpdateAsync(msg);
+                }
                 else if (type == "exportMap")
                 {
                     _ = SaveExportPngAsync(msg);
@@ -536,7 +541,9 @@ namespace PetitPlanetMap
                 ["hotkeyToggleAuto"] = st.hotkey_toggle_auto ?? "",
                 ["accentPreset"] = st.accent_preset ?? "green",
                 ["accentCustom"] = st.accent_custom ?? "#7B5EA7",
-                ["accentColor"] = App.Instance.ResolveAccentHex()
+                ["accentColor"] = App.Instance.ResolveAccentHex(),
+                ["autoCheckUpdate"] = st.auto_check_update,
+                ["version"] = App.AppVersion
             };
             string json = Json.Stringify(dict);
             await ExecuteScriptSafeAsync("if(window.ppReceiveAppSettings){window.ppReceiveAppSettings(" + json + ");}");
@@ -557,6 +564,15 @@ namespace PetitPlanetMap
             string accentPreset = Json.GetString(settings, "accentPreset");
             string accentCustom = Json.GetString(settings, "accentCustom");
             bool changed = false;
+            if (Json.TryGet(settings, "autoCheckUpdate", out var autoObj) && autoObj is bool)
+            {
+                bool autoCheck = (bool)autoObj;
+                if (App.Instance.Settings.auto_check_update != autoCheck)
+                {
+                    App.Instance.Settings.auto_check_update = autoCheck;
+                    changed = true;
+                }
+            }
             if (hkCap != null && hkCap != App.Instance.Settings.hotkey_capture) { App.Instance.Settings.hotkey_capture = hkCap; changed = true; }
             if (hkAuto != null && hkAuto != App.Instance.Settings.hotkey_toggle_auto) { App.Instance.Settings.hotkey_toggle_auto = hkAuto; changed = true; }
             if (accentPreset != null || accentCustom != null)
@@ -573,6 +589,54 @@ namespace PetitPlanetMap
                 RegisterHotKeys();
             }
             _ = SendAppSettingsAsync();
+        }
+
+        private async Task InstallUpdateAsync(Dictionary<string, object> msg)
+        {
+            if (_exiting || _installingUpdate) return;
+            _installingUpdate = true;
+            try
+            {
+                string root = App.Instance.Root;
+                string version, error;
+                int fileCount;
+                if (!UpdateInstaller.ReadManifest(root, out version, out fileCount, out error))
+                {
+                    App.Instance.Log("应用更新失败：" + error);
+                    await UpdateApplyFailedAsync(error ?? "更新包无效");
+                    _installingUpdate = false;
+                    return;
+                }
+                string wantVersion = Json.GetString(msg, "version");
+                if (!string.IsNullOrEmpty(wantVersion) && !string.Equals(wantVersion, version, StringComparison.OrdinalIgnoreCase))
+                {
+                    await UpdateApplyFailedAsync("更新版本不匹配，请重新检查更新");
+                    _installingUpdate = false;
+                    return;
+                }
+                string staging = UpdateInstaller.StagingDir(root);
+                if (!UpdateInstaller.Launch(root, Process.GetCurrentProcess().Id, staging, out error))
+                {
+                    App.Instance.Log("启动更新程序失败：" + error);
+                    await UpdateApplyFailedAsync(error ?? "无法启动更新程序");
+                    _installingUpdate = false;
+                    return;
+                }
+                App.Instance.Log("准备应用更新：" + version + " files=" + fileCount + "，即将重启启动器");
+                await ExecuteScriptSafeAsync("if(window.ppUpdateApplying){window.ppUpdateApplying(" + Json.Stringify(version ?? "") + ");}");
+                await ExitAppAsync();
+            }
+            catch (Exception ex)
+            {
+                _installingUpdate = false;
+                App.Instance.Log("应用更新异常：" + ex.Message);
+                await UpdateApplyFailedAsync(ex.Message);
+            }
+        }
+
+        private async Task UpdateApplyFailedAsync(string message)
+        {
+            await ExecuteScriptSafeAsync("if(window.ppUpdateFailed){window.ppUpdateFailed(" + Json.Stringify(message ?? "更新失败") + ");}");
         }
 
         private async Task HandleCaptureActionAsync()

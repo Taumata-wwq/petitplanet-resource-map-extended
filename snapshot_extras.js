@@ -197,6 +197,8 @@
     ui: { showCraftableMark: true },
     host: { running: false, capturing: false, busy: false, autoOn: false, mode: "single", extent: "main", status: "" },
     appSettings: null,
+    updateState: null,
+    updateUi: { checking: false, preparing: false, applying: false, message: "", error: "" },
     lucaExpanded: false,
     loaded: false,
   };
@@ -768,6 +770,7 @@
     }
     applyAccentColor();
     if (modalKey === "settings") renderSettings();
+    maybeAutoCheckUpdate();
   };
   window.ppGetShowCraftableMark = function () { return !!DATA.ui.showCraftableMark; };
 
@@ -5585,7 +5588,7 @@
 
   // ---------------- about / logs ----------------
   function openAbout() {
-    const ver = (typeof APP_VERSION !== "undefined" && APP_VERSION) ? APP_VERSION : "v1.1.2";
+    const ver = (typeof APP_VERSION !== "undefined" && APP_VERSION) ? APP_VERSION : "v1.1.2-5";
     openModal("about", "关于", "项目信息、参考来源与免责声明");
     modalBodyEl.innerHTML = `<div class="pp-simple pp-about">
       <div class="pp-about-head">
@@ -5842,6 +5845,120 @@
   }
 
   // ---------------- inline settings ----------------
+  function updateCurrentVersion() {
+    const app = DATA.appSettings || {};
+    if (app.version) return String(app.version);
+    if (DATA.updateState && DATA.updateState.current_version) return String(DATA.updateState.current_version);
+    return (typeof APP_VERSION !== "undefined" && APP_VERSION) ? String(APP_VERSION) : "v1.1.2-5";
+  }
+  function autoUpdateEnabled() {
+    const app = DATA.appSettings || {};
+    if (app.autoCheckUpdate != null) return !!app.autoCheckUpdate;
+    try { return localStorage.getItem("pp-auto-check-update") === "1"; } catch (_) { return false; }
+  }
+  function updateStatusText() {
+    const st = DATA.updateState, ui = DATA.updateUi || {};
+    if (ui.error) return ui.error;
+    if (ui.message) return ui.message;
+    if (ui.preparing) return "正在下载补丁包并准备更新…";
+    if (ui.checking) return "正在检查更新…";
+    if (!st) return "尚未检查更新";
+    if (!st.ok) return "检查更新失败，请稍后重试";
+    if (!st.has_update) return "当前已是最新版本";
+    if (!st.can_install) return `发现新版本 ${st.latest_version}，但暂无可用的更新包`;
+    return `发现新版本 ${st.latest_version}（当前 ${st.current_version || updateCurrentVersion()}）`;
+  }
+  function renderUpdatePanel() {
+    if (modalKey !== "settings") return;
+    const st = DATA.updateState, ui = DATA.updateUi || {};
+    const cur = $("ppUpdateCurrent");
+    if (cur) cur.textContent = updateCurrentVersion();
+    const status = $("ppUpdateStatus");
+    if (status) {
+      status.textContent = updateStatusText();
+      status.classList.toggle("error", !!(ui.error || (st && st.ok === false)));
+      status.classList.toggle("ok", !!(st && st.ok && !st.has_update && !ui.checking && !ui.preparing && !ui.error));
+    }
+    const checkBtn = $("ppSetCheckUpdate");
+    if (checkBtn) {
+      checkBtn.disabled = !!(ui.checking || ui.preparing || ui.applying);
+      checkBtn.textContent = ui.checking ? "检查中…" : "检查更新";
+    }
+    const instBtn = $("ppSetInstallUpdate");
+    if (instBtn) {
+      const show = !!(st && st.ok && st.has_update && st.can_install);
+      instBtn.hidden = !show;
+      instBtn.disabled = !!(ui.checking || ui.preparing || ui.applying);
+      instBtn.textContent = ui.applying ? "正在应用更新…" : (ui.preparing ? "正在下载…" : `下载并更新 ${st && st.latest_version ? st.latest_version : ""}`.trim());
+    }
+    const auto = $("ppSetAutoUpdate");
+    if (auto) auto.checked = autoUpdateEnabled();
+  }
+  async function checkForUpdates(force, silent) {
+    if (DATA._updateCheckPromise) return DATA._updateCheckPromise;
+    DATA.updateUi = Object.assign({}, DATA.updateUi, { checking: true, error: "", message: "" });
+    renderUpdatePanel();
+    const p = (async () => {
+      try {
+        const res = await fetch("/api/update/check" + (force ? "?force=1" : ""), { cache: "no-store" });
+        let j = null;
+        try { j = await res.json(); } catch (_) { }
+        if (!res.ok || !j || !j.ok) throw new Error((j && j.error) || ("HTTP " + res.status));
+        DATA.updateState = j;
+        DATA.updateUi = Object.assign({}, DATA.updateUi, { checking: false, error: "", message: "" });
+        if (!silent) toast(j.has_update ? `发现新版本 ${j.latest_version}` : "当前已是最新版本");
+        else if (j.has_update) toast(`发现新版本 ${j.latest_version}，可在设置中更新`);
+      } catch (e) {
+        DATA.updateUi = Object.assign({}, DATA.updateUi, { checking: false, error: "检查更新失败：" + (e && e.message ? e.message : "网络错误") });
+      } finally {
+        DATA._updateCheckPromise = null;
+        renderUpdatePanel();
+      }
+      return DATA.updateState;
+    })();
+    DATA._updateCheckPromise = p;
+    return p;
+  }
+  async function prepareUpdate() {
+    const st = DATA.updateState;
+    if (!st || !st.ok || !st.has_update || !st.can_install || DATA.updateUi.preparing || DATA.updateUi.applying) return;
+    DATA.updateUi = Object.assign({}, DATA.updateUi, { preparing: true, error: "", message: "正在下载补丁包…" });
+    renderUpdatePanel();
+    try {
+      const res = await fetch("/api/update/prepare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-PetitPlanet-Action": "1" },
+        body: JSON.stringify({ version: st.latest_version }),
+      });
+      let j = null;
+      try { j = await res.json(); } catch (_) { }
+      if (!res.ok || !j || !j.ok) throw new Error((j && j.error) || ("HTTP " + res.status));
+      if (hasHost()) {
+        DATA.updateUi = Object.assign({}, DATA.updateUi, { preparing: false, applying: true, error: "", message: "正在替换文件并重新启动软件…" });
+        renderUpdatePanel();
+        postHost({ type: "installUpdate", version: j.version });
+      } else {
+        DATA.updateUi = Object.assign({}, DATA.updateUi, { preparing: false, message: "补丁包已下载并解压；请在启动器内点击更新以自动替换并重启。" });
+        renderUpdatePanel();
+      }
+    } catch (e) {
+      DATA.updateUi = Object.assign({}, DATA.updateUi, { preparing: false, error: "更新失败：" + (e && e.message ? e.message : "未知错误"), message: "" });
+      renderUpdatePanel();
+    }
+  }
+  window.ppUpdateApplying = function (version) {
+    DATA.updateUi = Object.assign({}, DATA.updateUi, { applying: true, preparing: false, error: "", message: `正在替换文件并重新启动${version ? "到 " + version : ""}…` });
+    renderUpdatePanel();
+  };
+  window.ppUpdateFailed = function (message) {
+    DATA.updateUi = Object.assign({}, DATA.updateUi, { applying: false, preparing: false, message: "", error: "更新失败：" + (message || "未知错误") });
+    renderUpdatePanel();
+  };
+  function maybeAutoCheckUpdate() {
+    if (!autoUpdateEnabled() || DATA._autoUpdateChecked) return;
+    DATA._autoUpdateChecked = true;
+    checkForUpdates(false, true);
+  }
   function openSettings() {
     openModal("settings", "设置", "外观、地图显示、导出与快捷键 · 自动保存");
     renderSettings();
@@ -5867,8 +5984,10 @@
     const exportHtml = EXPORT_ITEMS.map((it) => `<label class="pp-export-item" title="${esc(it.desc)}"><input type="checkbox" data-export-key="${esc(it.key)}" ${expSel.has(it.key) ? "checked" : ""}><span class="pp-export-text"><b>${esc(it.label)}</b><small>${esc(it.desc)}</small></span></label>`).join("");
     const accentBtnHtml = ACCENT_PRESETS.map((p) => `<button type="button" class="pp-accent-btn${accentState.preset === p.id ? " sel" : ""}" data-accent-preset="${esc(p.id)}" aria-pressed="${accentState.preset === p.id ? "true" : "false"}"><i data-accent-dot></i><span>${esc(p.label)}</span></button>`).join("")
       + `<button type="button" class="pp-accent-btn${accentState.preset === "custom" ? " sel" : ""}" data-accent-preset="custom" aria-pressed="${accentState.preset === "custom" ? "true" : "false"}"><i data-accent-dot></i><span>自定义</span></button>`;
+    const autoCheck = autoUpdateEnabled();
     modalBodyEl.innerHTML = `<div class="pp-simple pp-settings">
       <div class="pp-set-grid">
+        <div class="pp-set-col">
         <section class="pp-set-card">
           <div class="pp-set-title">抓取与快捷键</div>
           <label class="pp-set-row"><span>自动抓取间隔（秒）</span><input id="ppSetInterval" class="pp-set-input" type="number" min="5" max="60" value="${esc(ui.autoInterval)}"></label>
@@ -5880,6 +5999,17 @@
           <div class="pp-accent-grid" role="group" aria-label="主题色">${accentBtnHtml}</div>
           <label class="pp-set-row" style="margin-top:10px"><span>鼠标模式</span><select id="ppSetMouse" class="pp-set-input"><option value="native" ${ui.mouseMode === "native" ? "selected" : ""}>原生</option><option value="game" ${ui.mouseMode === "game" ? "selected" : ""}>游戏</option></select></label>
         </section>
+        <section class="pp-set-card pp-update-card">
+          <div class="pp-set-title">更新检查</div>
+          <div class="pp-update-current">当前版本 <b id="ppUpdateCurrent">${esc(updateCurrentVersion())}</b></div>
+          <label class="pp-set-check"><input id="ppSetAutoUpdate" type="checkbox" ${autoCheck ? "checked" : ""}> 启动时自动检查更新</label>
+          <div class="pp-update-status" id="ppUpdateStatus">尚未检查更新</div>
+          <div class="pp-update-actions">
+            <button type="button" class="pp-btn" id="ppSetCheckUpdate">检查更新</button>
+            <button type="button" class="pp-btn primary" id="ppSetInstallUpdate" hidden>下载并更新</button>
+          </div>
+        </section>
+        </div>
         <div class="pp-set-col">
         <section class="pp-set-card">
           <div class="pp-set-title">地图与显示</div>
@@ -5939,12 +6069,15 @@
     };
     const pushApp = () => {
       const th = $("ppSetTheme").value === "dark" ? "dark" : "light";
+      const autoCheckVal = !!($("ppSetAutoUpdate") && $("ppSetAutoUpdate").checked);
+      try { localStorage.setItem("pp-auto-check-update", autoCheckVal ? "1" : "0"); } catch (_) { }
       const s = {
         theme: th,
         hotkeyCapture: ($("ppSetHotkeyCap").value || "").trim(),
         hotkeyToggleAuto: ($("ppSetHotkeyAuto").value || "").trim(),
         accentPreset: accentState.preset,
         accentCustom: accentState.custom,
+        autoCheckUpdate: autoCheckVal,
       };
       DATA.appSettings = Object.assign({}, DATA.appSettings || {}, s);
       if (document.documentElement.dataset.theme !== th && typeof applyTheme === "function") {
@@ -5980,6 +6113,19 @@
     $("ppSetExport").addEventListener("click", () => { closeModal(); exportMapPng(); });
     $("ppSetAbout").addEventListener("click", openAbout);
     $("ppSetLog").addEventListener("click", openLogs);
+    const autoUpdateCb = $("ppSetAutoUpdate");
+    if (autoUpdateCb) autoUpdateCb.addEventListener("change", () => {
+      DATA._autoUpdateChecked = false;
+      pushApp();
+      if (autoUpdateCb.checked) {
+        DATA._autoUpdateChecked = true;
+        checkForUpdates(false, true);
+      }
+    });
+    const checkUpdateBtn = $("ppSetCheckUpdate");
+    if (checkUpdateBtn) checkUpdateBtn.addEventListener("click", () => checkForUpdates(true, false));
+    const installUpdateBtn = $("ppSetInstallUpdate");
+    if (installUpdateBtn) installUpdateBtn.addEventListener("click", prepareUpdate);
     modalBodyEl.querySelectorAll("input[data-export-key]").forEach((cb) => {
       cb.addEventListener("change", () => {
         const sel = loadExportSelection();
@@ -6009,10 +6155,14 @@
       $("ppSetAltQ").checked = false; $("ppSetAltR").checked = false; $("ppSetAltU").checked = false;
       $("ppSetScale").value = 100; $("ppSetScaleValue").textContent = "100%";
       $("ppSetHotkeyCap").value = "Ctrl+Shift+F8"; $("ppSetHotkeyAuto").value = "Ctrl+Shift+F9";
+      if ($("ppSetAutoUpdate")) $("ppSetAutoUpdate").checked = false;
+      DATA._autoUpdateChecked = false;
       setAccentState("green", ACCENT_CUSTOM_FALLBACK);
       pushUi(); pushApp(); toast("已恢复默认设置");
     });
     applyAccentColor();
+    renderUpdatePanel();
+    maybeAutoCheckUpdate();
   }
 
   // ---------------- UI settings bridge ----------------
