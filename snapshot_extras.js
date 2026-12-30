@@ -1578,53 +1578,68 @@
     let result = 0;
     if (slots && slots.length) {
       const bag = DATA.bagNameCounts || {};
-      const sets = slots.map((s) => Array.from(new Set(s || [])));
-      const itemNames = new Set();
-      for (const set of sets) for (const nm of set) if (Number(bag[nm] || 0) > 0) itemNames.add(nm);
-      if (itemNames.size) {
-        const items = Array.from(itemNames);
+      const sets = slots.map((s) => Array.from(new Set(s || [])).filter((nm) => Number(bag[nm] || 0) > 0));
+      if (sets.every((s) => s.length)) {
+        const itemNames = Array.from(new Set(sets.flat()));
+        const items = itemNames.map((nm) => ({ name: nm, count: Number(bag[nm] || 0) }));
+        const slotSets = sets.map((s) => new Set(s));
         const m = sets.length, n = items.length;
-        const sink = 1 + m + n;
-        const cap = Array.from({ length: sink + 1 }, () => new Array(sink + 1).fill(0));
-        const itemIdx = new Map(items.map((nm, i) => [nm, 1 + m + i]));
-        const INF = 1e9;
-        for (let i = 0; i < m; i++) {
-          cap[0][1 + i] = INF;
-          for (const nm of sets[i]) {
-            const j = itemIdx.get(nm);
-            if (j != null) cap[1 + i][j] = INF;
-          }
-        }
-        for (const nm of items) cap[itemIdx.get(nm)][sink] = Number(bag[nm] || 0);
-        let flow = 0;
-        while (true) {
-          const parent = new Array(sink + 1).fill(-1);
-          parent[0] = 0;
-          const q = [0];
-          for (let qi = 0; qi < q.length && parent[sink] === -1; qi++) {
-            const u = q[qi];
-            for (let v = 0; v <= sink; v++) {
-              if (parent[v] === -1 && cap[u][v] > 0) {
-                parent[v] = u;
-                q.push(v);
-                if (v === sink) break;
-              }
+        const upper = Math.min(...sets.map((s) => s.reduce((sum, nm) => sum + Number(bag[nm] || 0), 0)));
+        const feasible = (k) => {
+          if (k <= 0) return true;
+          const src = 0, itemBase = 1, slotBase = 1 + n, sink = slotBase + m;
+          const size = sink + 1;
+          const cap = Array.from({ length: size }, () => new Array(size).fill(0));
+          for (let i = 0; i < n; i++) cap[src][itemBase + i] = items[i].count;
+          for (let i = 0; i < n; i++) {
+            for (let j = 0; j < m; j++) {
+              if (slotSets[j].has(items[i].name)) cap[itemBase + i][slotBase + j] = k;
             }
           }
-          if (parent[sink] === -1) break;
-          let aug = INF;
-          for (let v = sink; v !== 0; v = parent[v]) aug = Math.min(aug, cap[parent[v]][v]);
-          for (let v = sink; v !== 0; v = parent[v]) {
-            cap[parent[v]][v] -= aug;
-            cap[v][parent[v]] += aug;
+          for (let j = 0; j < m; j++) cap[slotBase + j][sink] = k;
+          let flow = 0;
+          while (true) {
+            const parent = new Array(size).fill(-1);
+            parent[src] = src;
+            const q = [src];
+            for (let qi = 0; qi < q.length && parent[sink] === -1; qi++) {
+              const u = q[qi];
+              for (let v = 0; v < size; v++) {
+                if (parent[v] === -1 && cap[u][v] > 0) {
+                  parent[v] = u;
+                  q.push(v);
+                  if (v === sink) break;
+                }
+              }
+            }
+            if (parent[sink] === -1) break;
+            let aug = Infinity;
+            for (let v = sink; v !== src; v = parent[v]) aug = Math.min(aug, cap[parent[v]][v]);
+            for (let v = sink; v !== src; v = parent[v]) {
+              cap[parent[v]][v] -= aug;
+              cap[v][parent[v]] += aug;
+            }
+            flow += aug;
           }
-          flow += aug;
+          return flow === k * m;
+        };
+        let lo = 0, hi = upper;
+        while (lo < hi) {
+          const mid = Math.ceil((lo + hi) / 2);
+          if (feasible(mid)) lo = mid; else hi = mid - 1;
         }
-        result = flow;
+        result = lo;
       }
     }
     DATA.craftMaxCache.set(key, result);
     return result;
+  }
+  function recipeCraftText(e, craft) {
+    const st = (craft || recipeCraft(e)).status;
+    if (st === "unknown") return CRAFT_LABEL.unknown;
+    if (st === "no") return CRAFT_LABEL.no;
+    const max = recipeMaxCraft(e);
+    return max > 0 ? `可制作${max}份` : CRAFT_LABEL.no;
   }
   function matchesEnv(entry, w) {
     const season = w.season || "";
@@ -2587,7 +2602,7 @@
       const dishCat = recipeDishCategory(e);
       const methodTxt = e.method || e.sub || "—";
       const metaTxt = [dishCat, methodTxt, QUALITY_RECIPE[e.quality] || e.quality || "", e.difficulty || ""].filter(Boolean).join(" · ") || "—";
-      const craftBadge = `<span class="pp-badge ${craft.status === "yes" ? "ok" : (craft.status === "no" ? "warn" : "")}">${CRAFT_LABEL[craft.status]}</span>`;
+      const craftBadge = `<span class="pp-badge ${craft.status === "yes" ? "ok" : (craft.status === "no" ? "warn" : "")}">${esc(recipeCraftText(e, craft))}</span>`;
       const rawIngLabels = String(e.ingredients || "").split("、").map((x) => x.trim()).filter(Boolean);
       const slotLabels = rawIngLabels.length
         ? rawIngLabels
@@ -3032,8 +3047,8 @@
     const recipe = recipeEntries().find((r) => String(r.id) === String(recipeId)) || null;
     const dishName = (recipe && recipe.name) || itemName(cfg) || (cfg ? ("料理 #" + cfg) : "未知料理");
     const craftMax = recipe ? recipeMaxCraft(recipe) : 0;
-    const craftText = craftMax > 0 ? `可制作${craftMax}份` : "无法制作";
-    const craftCls = craftMax > 0 ? "ok" : "warn";
+    const craftText = recipe ? recipeCraftText(recipe) : "无法制作";
+    const craftCls = craftText.startsWith("可制作") ? "ok" : "warn";
     return { cfg, recipeId, recipe, dishName, craftMax, craftText, craftCls };
   }
   function renderOtherStar() {
@@ -3082,10 +3097,14 @@
       const planetLabel = planetRaw ? (/星$/.test(planetRaw) ? planetRaw : planetRaw + "星") : "—";
       const targetText = `${planetLabel}-${npc}`;
       const reward = Number(o.reward || 0), fee = Number(o.extra_fee || 0);
+      const dishJump = info.recipe ? { kind: "cooking", id: String(info.recipeId) } : refForName(info.dishName, "cooking");
+      const dishNameHtml = dishJump
+        ? `<button type="button" class="pp-star-dish-name pp-jump" data-jump-kind="${esc(dishJump.kind)}" data-jump-id="${esc(dishJump.id)}" title="在万象收藏中查看">${esc(info.dishName)}</button>`
+        : `<b>${esc(info.dishName)}</b>`;
       return `<div class="pp-other-ordercard pp-star-card" data-star-oid="${esc(o.order_id_str || o.order_id)}">
         <div class="pp-star-card-head">
           <div class="pp-star-dish-ic">${info.recipe ? `<img src="${esc(iconUrl(info.recipe.icon || iconForCfg(info.recipeId)))}" alt="">` : ""}</div>
-          <div class="pp-star-card-title"><b>${esc(info.dishName)}</b></div>
+          <div class="pp-star-card-title">${dishNameHtml}</div>
         </div>
         <div class="pp-star-lines">
           <div class="pp-star-line"><span>制作：</span><b class="${esc(info.craftCls)}">${esc(info.craftText)}</b></div>
