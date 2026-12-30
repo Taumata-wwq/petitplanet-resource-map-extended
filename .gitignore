@@ -1,0 +1,30 @@
+# Python / tooling caches
+__pycache__/
+*.pyc
+*.pyo
+*$py.class
+.ruff_cache/
+.vs/
+
+# Build outputs
+launcher-src/bin/
+launcher-src/obj/
+*.old
+*.log
+
+# Local runtime state: only static catalogs and the baseline terrain file are tracked
+state/*
+!state/blueprint_catalog.json
+!state/codex_catalog.json
+!state/collection_catalog.json
+!state/design_cards.json
+!state/gelian_prices.json
+!state/habitat_catalog.json
+!state/museum_catalog.json
+!state/quality_by_config.json
+!state/quality_by_name.json
+!state/recipe_catalog.json
+!state/schema-audit.json
+!state/schema-types.json.gz
+!state/terrain.json
+!state/terrain_names.json

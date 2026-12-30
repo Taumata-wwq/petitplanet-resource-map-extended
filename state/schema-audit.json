@@ -1,0 +1,100 @@
+{
+  "audit_version": 4,
+  "metadata": {
+    "file": "global-metadata.dat",
+    "size": 69885804,
+    "sha256": "b6cebea72626387e88a52c01fac93507fa394334bc49933161f7427cc6ccc746"
+  },
+  "type_count_expected": 61782,
+  "type_count_decoded": 61782,
+  "type_errors": [],
+  "type_digest": "bb33db8d0b16dd765293e68fd34e14afe79774c917b9d8499ffe6896219b8d52",
+  "expected_types": {
+    "2436": {
+      "namespace": "miHoYo.HYG.Entities",
+      "name": "EntityManagerCore",
+      "expected": "miHoYo.HYG.Entities.EntityManagerCore",
+      "ok": true
+    },
+    "35044": {
+      "namespace": "Proto",
+      "name": "EntityData",
+      "expected": "Proto.EntityData",
+      "ok": true
+    },
+    "29948": {
+      "namespace": "Proto",
+      "name": "PlayerSyncData",
+      "expected": "Proto.PlayerSyncData",
+      "ok": true
+    },
+    "4254": {
+      "namespace": "miHoYo.HYG.Entities",
+      "name": "EntityFastDataCache",
+      "expected": "miHoYo.HYG.Entities.EntityFastDataCache",
+      "ok": true
+    },
+    "30402": {
+      "namespace": "Proto",
+      "name": "TreeInfo",
+      "expected": "Proto.TreeInfo",
+      "ok": true
+    },
+    "1674": {
+      "namespace": "miHoYo.HYG.HYGCamera",
+      "name": "HYGCameraManager",
+      "expected": "miHoYo.HYG.HYGCamera.HYGCameraManager",
+      "ok": true
+    },
+    "13991": {
+      "namespace": "miHoYo.HYG.Entities",
+      "name": "FishingRod",
+      "expected": "miHoYo.HYG.Entities.FishingRod",
+      "ok": true
+    },
+    "15871": {
+      "namespace": "miHoYo.HYG.Entities",
+      "name": "FishingDragTask",
+      "expected": "miHoYo.HYG.Entities.FishingDragTask",
+      "ok": true
+    },
+    "4055": {
+      "namespace": "miHoYo.HYG.Entities",
+      "name": "EntityManager",
+      "expected": "miHoYo.HYG.Entities.EntityManager",
+      "ok": true
+    },
+    "15415": {
+      "namespace": "miHoYo.HYG.Tile",
+      "name": "TGridCtrl",
+      "expected": "miHoYo.HYG.Tile.TGridCtrl",
+      "ok": true
+    },
+    "36663": {
+      "namespace": "Proto",
+      "name": "CodexCreatureData",
+      "expected": "Proto.CodexCreatureData",
+      "ok": true
+    },
+    "38755": {
+      "namespace": "Proto",
+      "name": "CodexData",
+      "expected": "Proto.CodexData",
+      "ok": true
+    },
+    "37039": {
+      "namespace": "Proto",
+      "name": "Item",
+      "expected": "Proto.Item",
+      "ok": true
+    },
+    "38764": {
+      "namespace": "Proto",
+      "name": "GadgetInfo",
+      "expected": "Proto.GadgetInfo",
+      "ok": true
+    }
+  },
+  "schema_mismatch": [],
+  "generated_at": "2026-12-30T04:04:31+0800"
+}
