@@ -372,11 +372,14 @@ def _pss_memory_gate(max_wait=12.0, poll=0.75):
 
     PssCaptureSnapshot clones the game's committed private pages, so it needs
     roughly the game's private commit plus some headroom. When the system is
-    temporarily tight, waiting a few seconds avoids repeated WinError 1450
-    failures; if it is still tight, skip the PSS call instead of hammering it.
+    temporarily tight, ask Windows to release caches/standby pages once (the
+    same selections as Mem Reduct's default cleanup), then wait a few seconds
+    for transient pressure to clear before skipping the PSS call.
     """
     deadline = time.monotonic() + max(0.0, float(max_wait))
     last_detail = {}
+    relief_attempted = False
+    relief_info = None
     while True:
         detail = {}
         try:
@@ -389,9 +392,36 @@ def _pss_memory_gate(max_wait=12.0, poll=0.75):
                 return True, "", {"commit_avail": avail, "game_private": private}
             need = private + int(1.5 * 1024 ** 3)
             detail = {"commit_avail": avail, "game_private": private, "need": need}
+            if relief_info:
+                detail["relief"] = relief_info
             last_detail = detail
             if avail >= need:
                 return True, "", detail
+            if not relief_attempted:
+                relief_attempted = True
+                try:
+                    import memory_relief
+                    res = memory_relief.maybe_cleanup(
+                        reason="pss_memory_gate", min_interval=45.0, logger=_log)
+                    if res and res.get("ran"):
+                        relief_info = {
+                            "ok": bool(res.get("ok")),
+                            "freed_commit": int(res.get("freed_commit") or 0),
+                            "freed_physical": int(res.get("freed_physical") or 0),
+                            "steps": [s.get("name") for s in res.get("steps", []) if s.get("ok")],
+                            "error": res.get("error", ""),
+                        }
+                        detail["relief"] = relief_info
+                        last_detail = detail
+                        _log("[capture] memory relief before PSS: freed commit %.2f GB, phys %.2f GB, ok=%s" % (
+                            relief_info["freed_commit"] / (1024 ** 3),
+                            relief_info["freed_physical"] / (1024 ** 3),
+                            relief_info["ok"]))
+                        if res.get("ok"):
+                            # Re-check immediately without burning the wait loop.
+                            continue
+                except Exception as exc:
+                    _log("[capture] memory relief failed:", type(exc).__name__, exc)
         except Exception:
             return True, "", last_detail
         remain = deadline - time.monotonic()
@@ -400,6 +430,12 @@ def _pss_memory_gate(max_wait=12.0, poll=0.75):
             need = last_detail.get("need", 0)
             msg = "可用提交内存 %.1f GB，创建快照至少需要约 %.1f GB" % (
                 avail / (1024 ** 3), need / (1024 ** 3))
+            if relief_info and relief_info.get("ok"):
+                msg += "；已自动释放内存（提交 +%.1f GB，物理 +%.1f GB）" % (
+                    relief_info.get("freed_commit", 0) / (1024 ** 3),
+                    relief_info.get("freed_physical", 0) / (1024 ** 3))
+            elif relief_info:
+                msg += "；自动释放内存未成功" + ("（%s）" % relief_info.get("error") if relief_info.get("error") else "")
             return False, msg, last_detail
         time.sleep(min(poll, max(0.1, remain)))
 
@@ -1578,6 +1614,15 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, r)
                     return
                 self._json(500, r)
+                return
+            if path == "/api/memory/cleanup":
+                try:
+                    import memory_relief
+                    res = memory_relief.run_cleanup(
+                        reason="manual", logger=_log, force=True)
+                    self._json(200, {"ok": bool(res.get("ok")), "relief": res})
+                except Exception as exc:
+                    self._json(500, {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
                 return
             if path == "/api/theme":
                 try:

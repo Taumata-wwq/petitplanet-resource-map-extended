@@ -68,6 +68,26 @@ namespace PetitPlanetMap
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr GetModuleHandle(string lpModuleName);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MEMORYSTATUSEX
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
         private readonly DispatcherTimer _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
         private readonly DispatcherTimer _bootAnimTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         private double _bootShown = 4;
@@ -127,6 +147,7 @@ namespace PetitPlanetMap
         private async void OnLoaded(object sender, RoutedEventArgs e)
         {
             RegisterHotKeys();
+            UpdateMemoryStatus();
             _pollTimer.Start();
             SetBootStage("正在准备本地运行环境…", 6);
             var webInit = InitializeWebViewAsync();
@@ -718,6 +739,7 @@ namespace PetitPlanetMap
             _polling = true;
             try
             {
+                UpdateMemoryStatus();
                 bool running = App.Instance.ServerRunning;
                 if (running)
                 {
@@ -817,6 +839,124 @@ namespace PetitPlanetMap
             finally
             {
                 _polling = false;
+            }
+        }
+
+        private static string FormatGb(long bytes)
+        {
+            return (bytes / 1024.0 / 1024.0 / 1024.0).ToString("0.0") + " GB";
+        }
+
+        private static bool TryReadGamePrivateBytes(out long privateBytes, out bool ambiguous, out int count)
+        {
+            privateBytes = 0;
+            ambiguous = false;
+            count = 0;
+            Process[] procs;
+            try { procs = Process.GetProcessesByName("PetitPlanet"); }
+            catch { return false; }
+            if (procs == null || procs.Length == 0) return false;
+            count = procs.Length;
+            try
+            {
+                Process selected = null;
+                try
+                {
+                    IntPtr hwnd = FindWindow(null, "星布谷地");
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        uint pid;
+                        if (GetWindowThreadProcessId(hwnd, out pid) != 0)
+                        {
+                            foreach (var p in procs)
+                            {
+                                try { if ((uint)p.Id == pid) { selected = p; break; } } catch { }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                if (selected == null && procs.Length == 1)
+                {
+                    selected = procs[0];
+                }
+                else if (selected == null)
+                {
+                    foreach (var p in procs)
+                    {
+                        try
+                        {
+                            if (p.MainWindowTitle == "星布谷地") { selected = p; break; }
+                        }
+                        catch { }
+                    }
+                }
+                if (selected == null)
+                {
+                    ambiguous = true;
+                    return false;
+                }
+                try
+                {
+                    privateBytes = selected.PrivateMemorySize64;
+                    return privateBytes > 0;
+                }
+                catch { return false; }
+            }
+            finally
+            {
+                foreach (var p in procs)
+                {
+                    try { p.Dispose(); } catch { }
+                }
+            }
+        }
+
+        private void UpdateMemoryStatus()
+        {
+            try
+            {
+                var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)) };
+                if (!GlobalMemoryStatusEx(ref mem))
+                {
+                    memoryText.Text = "内存 —/—";
+                    memoryText.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+                    memoryText.ToolTip = "无法读取系统内存状态";
+                    return;
+                }
+                long avail = (long)Math.Min(mem.ullAvailPageFile, (ulong)long.MaxValue);
+                long physAvail = (long)Math.Min(mem.ullAvailPhys, (ulong)long.MaxValue);
+                bool hasGame = TryReadGamePrivateBytes(out long gamePrivate, out bool ambiguous, out int gameCount);
+                long need = hasGame ? gamePrivate + (long)(1.5 * 1024 * 1024 * 1024) : 0;
+                bool tight = hasGame && avail < need;
+                string needText = hasGame ? FormatGb(need) : "—";
+                string availText = FormatGb(avail);
+                string needCompact = hasGame ? needText.Replace(" ", "") : "—";
+                string availCompact = availText.Replace(" ", "");
+                memoryText.Text = $"内存 {needCompact}/{availCompact}";
+                memoryText.SetResourceReference(TextBlock.ForegroundProperty, tight ? "DangerBrush" : "MutedBrush");
+
+                string state;
+                if (tight) state = "内存不足，PSS 快照可能等待或失败";
+                else if (hasGame) state = "内存充足，可创建 PSS 快照";
+                else if (ambiguous) state = $"检测到 {gameCount} 个 PetitPlanet.exe 进程，无法确定活动实例";
+                else if (gameCount > 0) state = "检测到 PetitPlanet.exe，但无法读取其内存";
+                else state = "未检测到 PetitPlanet.exe";
+                var tip = new System.Text.StringBuilder();
+                tip.AppendLine("当前状态：" + state);
+                tip.AppendLine(hasGame
+                    ? $"预计需要：{needText}（游戏私有提交 {FormatGb(gamePrivate)} + 1.5 GB 余量）"
+                    : (gameCount > 0 ? "预计需要：—（无法读取游戏进程内存）" : "预计需要：—（未检测到游戏进程）"));
+                tip.AppendLine($"可用提交内存：{availText}");
+                tip.AppendLine($"物理内存可用：{FormatGb(physAvail)}（负载 {mem.dwMemoryLoad}%）");
+                if (tight) tip.Append("建议：关闭部分占用内存的程序后重试，或等待后台任务释放内存。");
+                memoryText.ToolTip = tip.ToString();
+            }
+            catch
+            {
+                memoryText.Text = "内存 —/—";
+                memoryText.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+                memoryText.ToolTip = "无法读取系统内存状态";
             }
         }
 

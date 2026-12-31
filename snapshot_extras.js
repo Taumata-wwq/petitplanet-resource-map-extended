@@ -535,6 +535,7 @@
       _habCatCache = new Map();
       rebuildBagIndex();
       DATA._collectionPromise = null;
+      if (DATA.loaded) { try { window.dispatchEvent(new Event("pp-collection-ready")); } catch (_) { } }
       return DATA.loaded;
     }).catch(() => { DATA._collectionPromise = null; return false; });
     return DATA._collectionPromise;
@@ -2899,6 +2900,106 @@
     }
     out += esc(raw.slice(last));
     return out;
+  }
+  // Map entity -> 万象收藏 entry. Non-creature collection entries are indexed
+  // by config id and by display name (with plant-stage suffixes normalised).
+  const MAP_COLLECTION_PREFER = {
+    tree: ["envplant", "gather", "misc"],
+    bush: ["envplant", "gather", "misc"],
+    grass: ["gather", "envplant", "misc"],
+    flower: ["flower", "gather"],
+    crop: ["crop", "gather"],
+    mushroom: ["gather", "misc"],
+    mineral: ["misc", "gather"],
+    collectible: ["misc", "gather"],
+    item: ["crop", "misc", "gather"],
+    furniture: ["furniture", "cooking", "misc"],
+    gameplay: ["cooking", "furniture", "misc"],
+    facility: ["furniture", "cooking", "misc"],
+    building: ["furniture", "misc"],
+    chest: ["furniture", "misc"],
+    signpost: ["furniture", "misc"],
+    boat: ["furniture", "misc"],
+  };
+  const MAP_COLLECTION_CONFIG_KINDS = new Set(["tree", "furniture", "gameplay", "facility", "item"]);
+  function mapCollectionColorNorm(s) {
+    return String(s || "").replace(/^(粉|白|黄|红|蓝|紫|橙|绿)色/, "$1");
+  }
+  // Plant entities on the map use stage names (花苞/植株/株/苗) and sometimes
+  // a "粉色/白色" colour prefix; try the exact name plus the stripped forms.
+  function mapCollectionNameCandidates(raw) {
+    const out = [], seen = new Set();
+    const add = (v) => {
+      const s = String(v == null ? "" : v).trim().replace(/\s+/g, "");
+      if (s && !seen.has(s)) { seen.add(s); out.push(s); }
+    };
+    const base = String(raw == null ? "" : raw).trim().replace(/\s+/g, "");
+    if (!base) return out;
+    const bases = [base];
+    for (const suf of ["花苞", "植株", "树苗", "幼苗", "株", "苗", "苞"]) {
+      if (base.endsWith(suf) && base.length > suf.length) bases.push(base.slice(0, -suf.length));
+    }
+    for (const b of bases) { add(b); add(mapCollectionColorNorm(b)); }
+    return out;
+  }
+  let _mapRefIndex = null, _mapRefIndexCount = -1;
+  function mapCollectionRefIndex() {
+    if (!DATA.loaded || !Array.isArray(DATA.collection)) return null;
+    if (_mapRefIndex && _mapRefIndexCount === DATA.collection.length) return _mapRefIndex;
+    const byCfg = new Map(), byName = new Map();
+    const addName = (name, ref) => {
+      if (!name) return;
+      if (!byName.has(name)) byName.set(name, []);
+      byName.get(name).push(ref);
+    };
+    for (const e of DATA.collection) {
+      if (!e || e.leaf === "creature") continue;
+      const kind = String(e.leaf || "");
+      if (!kind) continue;
+      const id = String(crEntryId(kind, e));
+      if (!id || id === "undefined") continue;
+      const ref = { kind, id };
+      for (const v of [e.cxid, e.id, e.config_id]) {
+        if (v == null || v === "") continue;
+        const s = String(v);
+        if (!byCfg.has(s)) byCfg.set(s, []);
+        byCfg.get(s).push(ref);
+      }
+      const name = String(e.name || "").trim();
+      addName(name, ref);
+      addName(mapCollectionColorNorm(name), ref);
+    }
+    _mapRefIndex = { byCfg, byName };
+    _mapRefIndexCount = DATA.collection.length;
+    return _mapRefIndex;
+  }
+  function pickMapRef(refs, prefer) {
+    if (!refs || !refs.length) return null;
+    if (prefer) {
+      for (const leaf of prefer) {
+        const hit = refs.find((r) => r.kind === leaf);
+        if (hit) return hit;
+      }
+    }
+    return refs[0];
+  }
+  function collectionRefForEntity(e, displayName, kindHint) {
+    if (!e) return null;
+    const kind = String(kindHint || e.kind || "");
+    if (!kind || kind === "player" || kind === "otherplayer" || kind === "npc") return null;
+    const idx = mapCollectionRefIndex();
+    if (!idx) return null;
+    const prefer = MAP_COLLECTION_PREFER[kind] || null;
+    for (const cand of mapCollectionNameCandidates(displayName)) {
+      const hit = pickMapRef(idx.byName.get(cand), prefer);
+      if (hit) return hit;
+    }
+    const cfg = String(e.config_id == null ? "" : e.config_id);
+    if (cfg && cfg !== "0" && MAP_COLLECTION_CONFIG_KINDS.has(kind)) {
+      const hit = pickMapRef(idx.byCfg.get(cfg), prefer);
+      if (hit) return hit;
+    }
+    return null;
   }
   function jumpToCodex(kind, id) {
     const tab = normalizeRefKind(kind) || "creature";
@@ -5690,7 +5791,7 @@
 
   // ---------------- about / logs ----------------
   function openAbout() {
-    const ver = (typeof APP_VERSION !== "undefined" && APP_VERSION) ? APP_VERSION : "v1.1.2-5";
+    const ver = (typeof APP_VERSION !== "undefined" && APP_VERSION) ? APP_VERSION : "v1.1.2-6";
     openModal("about", "关于", "项目信息、参考来源与免责声明");
     modalBodyEl.innerHTML = `<div class="pp-simple pp-about">
       <div class="pp-about-head">
@@ -5955,7 +6056,7 @@
     const app = DATA.appSettings || {};
     if (app.version) return String(app.version);
     if (DATA.updateState && DATA.updateState.current_version) return String(DATA.updateState.current_version);
-    return (typeof APP_VERSION !== "undefined" && APP_VERSION) ? String(APP_VERSION) : "v1.1.2-5";
+    return (typeof APP_VERSION !== "undefined" && APP_VERSION) ? String(APP_VERSION) : "v1.1.2-6";
   }
   function autoUpdateEnabled() {
     const app = DATA.appSettings || {};
@@ -6380,6 +6481,7 @@
   window.ppOpenAbout = openAbout;
   window.ppOpenLogs = openLogs;
   window.ppJumpToCodex = jumpToCodex;
+  window.ppCollectionRefForEntity = collectionRefForEntity;
   window.ppCodexHasConfig = function (id) {
     const s = String(id == null ? "" : id);
     return !!s && s !== "0" && codexEntries().some((e) => String(e.config_id) === s);

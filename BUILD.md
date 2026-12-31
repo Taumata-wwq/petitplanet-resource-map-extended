@@ -1,4 +1,4 @@
-# 构建说明（v1.1.2-5 非官方衍生版）
+# 构建说明（v1.1.2-6 非官方衍生版）
 
 ## 环境
 
@@ -47,7 +47,7 @@ dotnet build -c Release --nologo
 ## 更新检查与补丁包
 
 - 设置界面左下角“更新检查”默认不自动检查；勾选“启动时自动检查更新”后，启动/打开设置时会检查 GitHub 最新 Release。
-- 检查逻辑读取仓库 `Taumata-wwq/petitplanet-resource-map-extended` 的 `/releases/latest`；当前版本为 `v1.1.2-5`，通过标签版本号比较判断是否有更新。
+- 检查逻辑读取仓库 `Taumata-wwq/petitplanet-resource-map-extended` 的 `/releases/latest`；当前版本为 `v1.1.2-6`，通过标签版本号比较判断是否有更新。
 - 发布新版本时建议同时上传补丁包：`PetitPlanet-Resource-Map-vX.Y.Z-patch.zip`（优先使用）与完整包 `PetitPlanet-Resource-Map-vX.Y.Z-share.zip`（无补丁包时回退使用）。
 - 补丁包内文件路径直接对应程序根目录（也兼容单个顶层文件夹包裹）；更新时只会覆盖包内文件，`state/` 下仅允许更新静态目录文件，个人设置、日志、快照、地形缓存等运行数据会被跳过，不会覆盖。
 - 点击“下载并更新”后，本地服务下载并校验 SHA-256、解压到 `state/update/staging`，启动器随后退出，由 PowerShell 辅助进程替换文件并重新启动 `PetitPlanetMap.exe`；日志写入 `state/update/update.log`。
@@ -55,7 +55,7 @@ dotnet build -c Release --nologo
 
 ## 打包分享包
 
-分享包目录结构为 `PetitPlanet-Resource-Map-v1.1.2-5-share/`，打包前先执行 `dotnet build -c Release --nologo` 并更新根目录启动器文件。
+分享包目录结构为 `PetitPlanet-Resource-Map-v1.1.2-6-share/`，打包前先执行 `dotnet build -c Release --nologo` 并更新根目录启动器文件。
 
 需要包含：
 

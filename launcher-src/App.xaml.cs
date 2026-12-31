@@ -44,7 +44,7 @@ namespace PetitPlanetMap
     public partial class App : Application
     {
         public static App Instance => (App)Current;
-        public const string AppVersion = "v1.1.2-5";
+        public const string AppVersion = "v1.1.2-6";
 
         public string Root { get; } = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
         public string StateDir => Path.Combine(Root, "state");

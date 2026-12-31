@@ -91,6 +91,8 @@ def category_of(asset):
         return "building"
     if "/Furniture/" in asset:
         return "furniture"
+    if "/10_Facility/" in asset:
+        return "facility"
     if "/GameplayEntity/" in asset:
         return "gameplay"
     if "/Creature/" in asset:

@@ -1,19 +1,23 @@
-"""Build the terrain image and 2.5D grid data from the live TGrid dump.
+"""Build the terrain data and diagnostic bitmap from the live TGrid dump.
 
 Terrain layering:
 - 832x416 tile layer (9 bytes/cell): 4 corner types (Land/River/Sea/Beach/TidalFlat/Chasm)
-  plus FlatLayout corner elevations (kept for reference but no longer used as height).
+  stored as [BR, TR, BL, TL], plus FlatLayout corner elevations.
 - 833x417 per-vertex height layer (2 bytes/node: absolute height level + flags), taken
   from TGrid field <symbol:0xe6f77fe360cd5481>. Land levels are 0..8; one level is
-  ~0.6 world metres (player Y / level confirms it). This is the absolute height map:
-  the interior of a cliff ring is lifted, not just the rim.
-- For each cell the top height is the maximum of its four vertex levels, so a raised
-  region stays flat-topped while a single high cliff corner no longer fills the whole
-  cell (narrow gaps between cliffs were previously shown as solid ground).
-- Land is coloured in alternating light/green layers by height level (level 0 = layer 1,
-  level 1 = layer 2, ...). No purple cliff outlines are drawn.
-- Output: state/terrain_bg.png and state/terrain.json (grid_types_b64, grid_heights_b64,
-  height_unit, palette, names preserved).
+  ~0.6 world metres (player Y / level confirms it).
+- The per-vertex type/height grids are exported as grid_vertex_types_b64 /
+  grid_vertex_heights_b64. The map page renders one full block per vertex on the
+  half-integer vertex grid (Minecraft-like blocks, no smooth slope interpolation).
+- Per-cell types/heights are still exported (grid_types_b64 / grid_heights_b64) as a
+  legacy fallback when vertex grids are absent; the page's hover/entity sampling uses
+  the vertex blocks when available.
+- Ground material cells stay on the integer cell grid (grid_material_b64, 2 bytes/cell)
+  and render as half-cell-offset floor/road overlays on top of the vertex blocks
+  (for example a 3x4 grass island carrying a centred 2x3 floor).
+- Output: state/terrain_bg.png (diagnostic cell-grid bitmap, not used by the map page)
+  and state/terrain.json (vertex/cell grids, material/overlay layers, height_unit,
+  palette, names preserved).
 """
 import base64
 import hashlib
@@ -43,12 +47,15 @@ HEIGHT_SCALE_M = 0.6    # metres per height level (player world Y 0.61 at level 
 
 
 def dominant(types):
-    # types: 4 corner types. Priority resolves ties (Land > Beach > TidalFlat > Chasm > River > Sea).
+    # types: 4 corner types. Priority resolves ties. Narrow water/chasm
+    # features must win a 2-vs-2 tie against land, otherwise a one-cell-wide
+    # river/chasm disappears and is drawn as solid ground. Land still wins
+    # ties against beach/sea so shorelines and narrow land strips are kept.
     counts = [0, 0, 0, 0, 0, 0]
     for t in types:
         if 0 <= t < 6:
             counts[t] += 1
-    prio = {0: 5, 3: 4, 4: 3, 5: 2, 1: 1, 2: 0}
+    prio = {5: 5, 1: 4, 4: 3, 0: 2, 3: 1, 2: 0}
     return max(range(6), key=lambda k: (counts[k], prio[k]))
 
 
@@ -89,6 +96,14 @@ def main():
     tile = np.fromfile(os.path.join(LIVE, "tile-array.bin"), dtype=np.uint8).reshape(tile_h, tile_w, 9)
     hm = np.fromfile(os.path.join(LIVE, "heightmap-levels.bin"), dtype=np.uint8).reshape(tile_h + 1, tile_w + 1, 2)
     vertex_height = hm[:, :, 0]
+    # The four type bytes per cell are stored in [BR, TR, BL, TL] order.
+    # Rebuild the shared per-vertex type grid so the page can render the real
+    # corner heightfield instead of approximating each cell as one flat tile.
+    vertex_types = np.zeros((tile_h + 1, tile_w + 1), dtype=np.uint8)
+    vertex_types[:tile_h, :tile_w] = tile[:, :, 6]
+    vertex_types[:tile_h, tile_w] = tile[:, tile_w - 1, 5]
+    vertex_types[tile_h, :tile_w] = tile[tile_h - 1, :, 7]
+    vertex_types[tile_h, tile_w] = tile[tile_h - 1, tile_w - 1, 4]
     overlay = _optional_layer(saved, "overlay", tile_w, tile_h)
 
     # The map can be any player's map: derive the rendered region from the
@@ -120,11 +135,13 @@ def main():
         for ix in range(XMIN, XMAX + 1):
             ts = tile[iy, ix, 4:8].astype(int)
             dom = dominant(ts)
-            # Height layer is per vertex. Use the maximum of the four corner
-            # levels for full-size maps; small maps use the median.
+            # Height layer is per vertex. Full-size land cells keep the
+            # historical max so raised regions stay flat-topped; water/chasm
+            # cells and small maps use the median so a single high cliff
+            # corner cannot raise a one-cell-wide gap/water cell and hide it.
             hv = (int(vertex_height[iy, ix]), int(vertex_height[iy, ix + 1]),
                   int(vertex_height[iy + 1, ix]), int(vertex_height[iy + 1, ix + 1]))
-            if tile_w == 832 and tile_h == 416:
+            if tile_w == 832 and tile_h == 416 and dom == 0:
                 h = max(hv)
             else:
                 sv = sorted(hv)
@@ -193,6 +210,11 @@ def main():
                              int(round(cell_x0)) + island_bounds[2], int(round(cell_y0)) + island_bounds[3]]
     meta["grid_types_b64"] = base64.b64encode(types_arr.tobytes()).decode("ascii")
     meta["grid_heights_b64"] = base64.b64encode(heights_arr.tobytes()).decode("ascii")
+    vertex_types_arr = vertex_types[YMIN:YMAX + 2, XMIN:XMAX + 2]
+    vertex_heights_arr = vertex_height[YMIN:YMAX + 2, XMIN:XMAX + 2]
+    meta["grid_vertex_types_b64"] = base64.b64encode(vertex_types_arr.tobytes()).decode("ascii")
+    meta["grid_vertex_heights_b64"] = base64.b64encode(vertex_heights_arr.tobytes()).decode("ascii")
+    meta["grid_vertex_shape"] = [W + 1, H + 1]
     meta["grid_overlay_b64"] = base64.b64encode(overlay_arr.tobytes()).decode("ascii")
     meta["grid_material_b64"] = base64.b64encode(material_arr.tobytes()).decode("ascii")
     meta["grid_material_shape"] = [W, H, 2]
@@ -201,7 +223,8 @@ def main():
     meta.pop("grid_levels_b64", None)
     # The same cropped bitmap can move to a new world location.
     signature = hashlib.sha1(json.dumps(meta["grid_region"]).encode("ascii"))
-    for layer in (types_arr, heights_arr, overlay_arr, material_arr):
+    for layer in (types_arr, heights_arr, overlay_arr, material_arr,
+                  vertex_types_arr, vertex_heights_arr):
         signature.update(layer.tobytes())
     digest = signature.hexdigest()[:16]
     meta["terrain_id"] = digest
@@ -216,9 +239,11 @@ def main():
         "height_scale_m": HEIGHT_SCALE_M,
         "max_height": int(heights_arr.max()),
         "note": ("Absolute per-vertex terrain height levels from the live TGrid height layer (0..8; "
-                 "one level is about 0.6 m). Each cell is a flat step at the maximum of its four "
-                 "vertex levels; its land colour is layer = height+1, alternating light/green. "
-                 "No cliff outline is drawn; steps are shown by the 2.5D geometry itself."),
+                 "one level is about 0.6 m). WebGL renders one full block per vertex on the half-integer "
+                 "vertex grid (Minecraft-like blocks, no smooth slopes). Ground material cells stay on "
+                 "the integer cell grid and draw as half-cell-offset overlays above the blocks. The "
+                 "per-cell grids are kept only as a legacy fallback when vertex grids are absent. "
+                 "Land colours follow layer = height+1, alternating light/green."),
     }
     with open(terrain_path, "w", encoding="utf8") as f:
         json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
