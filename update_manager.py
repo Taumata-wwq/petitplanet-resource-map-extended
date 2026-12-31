@@ -246,34 +246,51 @@ def _extract_patch(zip_path, staging):
     entries = []
     try:
         with zipfile.ZipFile(zip_path) as z:
+            seen = set()
+            reserved = {"con", "prn", "aux", "nul",
+                        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+                        "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"}
             for info in z.infolist():
-                if info.is_dir():
+                raw = info.filename.replace("\\", "/")
+                if info.is_dir() or raw.endswith("/"):
                     continue
                 if ((info.external_attr >> 16) & 0o170000) == 0o120000:
                     continue
-                raw = info.filename.replace("\\", "/")
                 while raw.startswith("./"):
                     raw = raw[2:]
                 if not raw or "\x00" in raw or raw.startswith("/"):
                     raise UpdateError("更新包包含非法路径")
                 parts = [p for p in raw.split("/") if p not in ("", ".")]
-                if not parts or ".." in parts or ":" in parts[0]:
+                if not parts or ".." in parts or any(":" in part for part in parts):
                     raise UpdateError("更新包包含非法路径")
-                entries.append((info, "/".join(parts)))
+                for part in parts:
+                    # Windows strips trailing dots/spaces and treats device names
+                    # specially, which could redirect a file outside staging.
+                    if part != part.rstrip(" .") or part.split(".", 1)[0].lower() in reserved:
+                        raise UpdateError("更新包包含非法路径")
+                    if any(ord(ch) < 32 or ch in '<>"|?*' for ch in part):
+                        raise UpdateError("更新包包含非法路径")
+                rel = "/".join(parts)
+                key = rel.lower()
+                if key in seen:
+                    raise UpdateError("更新包包含重复文件")
+                seen.add(key)
+                entries.append((info, rel))
             if not entries:
                 raise UpdateError("更新包为空")
             firsts = {rel.split("/", 1)[0] for _, rel in entries}
-            if (len(firsts) == 1 and next(iter(firsts)) not in KNOWN_TOP_DIRS
+            if (len(firsts) == 1 and next(iter(firsts)).lower() not in KNOWN_TOP_DIRS
                     and all("/" in rel for _, rel in entries)):
                 prefix = next(iter(firsts)) + "/"
                 entries = [(info, rel[len(prefix):]) for info, rel in entries]
             chosen = []
             for info, rel in entries:
-                base = rel.rsplit("/", 1)[-1]
+                parts = rel.split("/")
+                base = parts[-1]
                 if rel in META_FILES:
                     continue
-                if rel.startswith("state/"):
-                    if rel != "state/" + base or base not in STATIC_STATE_FILES:
+                if parts[0].lower() == "state":
+                    if parts[0] != "state" or len(parts) != 2 or base not in STATIC_STATE_FILES:
                         continue
                 chosen.append((info, rel))
             if not chosen:
@@ -324,11 +341,17 @@ def prepare_update(version=None):
                 pass
         try:
             _curl_download(url, PATCH_PATH)
+            expected_size = int(asset.get("size") or 0)
+            if expected_size > 0 and os.path.getsize(PATCH_PATH) != expected_size:
+                raise UpdateError("更新包大小与发布信息不一致，请重试")
             digest = str(asset.get("digest") or "").strip().lower()
             sha = _sha256_file(PATCH_PATH)
             if digest.startswith("sha256:") and digest[7:] != sha:
                 raise UpdateError("更新包校验失败，请重试")
             files = _extract_patch(PATCH_PATH, STAGING_DIR)
+            for rel in files:
+                if not os.path.isfile(os.path.join(STAGING_DIR, rel.replace("/", os.sep))):
+                    raise UpdateError("更新包暂存文件不完整，请重试")
             manifest = {
                 "ok": True,
                 "version": latest,

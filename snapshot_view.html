@@ -1972,7 +1972,7 @@ function iconHrefFor(e){
 function iconMarkup(e, kind, color, cls="tip-art-img"){
   kind=iconKindFor(e,kind);
   const href=e ? iconHrefFor(e) : "";
-  if(href) return `<img class="${cls}" src="${href}" alt="" loading="lazy">`;
+  if(href) return `<img class="${esc(cls)}" src="${esc(href)}" alt="" loading="lazy">`;
   return `<svg class="${cls}" viewBox="0 0 24 24" style="color:${color}"><use href="#${KIND_ICON[kind]||"ic-other"}"/></svg>`;
 }
 function scheduleIconRedraw(){
@@ -5585,16 +5585,21 @@ refreshMonitorStatus();
         }
       }
       const lc=j.last_capture||0;
-      if(!window.__lastSeenCapture){
-        window.__lastSeenCapture=lc;
+      const seen=window.__lastSeenCapture;
+      if(seen===undefined || seen===null){
+        if(!lc) return;
         const curSec=state.data&&state.data.captured_at?Date.parse(state.data.captured_at)/1000:0;
-        if(lc && curSec && lc-curSec>2 && !window.__captureBusy){
-          await loadLatest(false);
+        if(!curSec) return;
+        if(lc-curSec>2){
+          if(!window.__captureBusy && await loadLatest(false)) window.__lastSeenCapture=lc;
+        }else{
+          window.__lastSeenCapture=lc;
         }
-      }else if(lc && lc!==window.__lastSeenCapture && !window.__captureBusy){
-        window.__lastSeenCapture=lc;
+      }else if(lc && lc!==seen && !window.__captureBusy){
         // refreshFromServer() also refreshes terrain metadata after applying.
-        await loadLatest(false);
+        // Only remember the capture time once it was actually applied so a
+        // transient failure is retried on the next poll.
+        if(await loadLatest(false)) window.__lastSeenCapture=lc;
       }
     }catch(e){}
     finally{ window.__syncAutoBusy=false; }

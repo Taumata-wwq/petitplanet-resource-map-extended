@@ -307,12 +307,13 @@ button.pp-gift-item:hover{border-color:var(--accent);background:var(--hover)}
 .pp-set-check{display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.45;margin:6px 0;cursor:pointer}
 .pp-set-check input{margin-top:2px;accent-color:var(--accent)}
 .pp-set-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
-.pp-update-current{font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:6px;margin-bottom:2px}
-.pp-update-current b{color:var(--text);font-weight:700;font-variant-numeric:tabular-nums}
-.pp-update-status{font-size:11.5px;line-height:1.5;color:var(--muted);min-height:18px;margin-top:4px;word-break:break-word}
+.pp-update-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.pp-update-head em{font-style:normal;font-size:11.5px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.pp-update-row{display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap}
+.pp-update-actions{display:flex;gap:8px;flex-wrap:wrap;flex:0 0 auto}
+.pp-update-status{flex:1 1 140px;min-width:0;font-size:11.5px;line-height:1.45;color:var(--muted);word-break:break-word}
 .pp-update-status.ok{color:var(--accent);font-weight:700}
 .pp-update-status.error{color:#b3402f;font-weight:700}
-.pp-update-actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .pp-set-card.wide{grid-column:1/-1}
 .pp-set-colorrow{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 6px;font-size:12px}
 .pp-accent-current{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -889,6 +890,7 @@ button.pp-gift-item:hover{border-color:var(--accent);background:var(--hover)}
 .pp-museum-card .pp-oc-art{flex:0 0 40px;width:40px;height:40px}
 .pp-museum-card .pp-oc-art img{max-width:36px;max-height:36px}
 .pp-museum-card .pp-craft-q{right:-4px;top:-4px;width:17px;height:17px;font-size:11px}
+.pp-museum-card .pp-craft-q:hover::after,.pp-museum-card .pp-craft-q:focus-visible::after{right:auto;left:calc(100% + 5px);top:auto;bottom:calc(100% + 3px)}
 .pp-museum-text{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
 .pp-museum-line1{display:flex;align-items:center;gap:5px;min-width:0}
 .pp-museum-name{flex:0 1 auto;min-width:0;border:0;background:transparent;padding:0;margin:0;color:var(--text);font:700 12px/1.35 "Microsoft YaHei UI",sans-serif;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

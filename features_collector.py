@@ -730,7 +730,6 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
         best = {"retcode": 0, "daily_accept_count": 0, "rider_level": 0, "next_refresh_raw": 0,
                 "accepted": [], "claimed_levels": [], "cancel_cooldown": [], "history": {}, "state": {}}
     profile = _collect_star_profile(snap, r)
-    has_data = bool(profile) or _star_score(best) > 0 or any(int(x.get("daily_accept_count") or 0) or int(x.get("rider_level") or 0) for x in cands)
     raw_client = _collect_star_client_orders(snap, r, kps, hits)
     profile_rows = (profile or {}).get("available_client_rows") or []
     if profile_rows:
@@ -749,9 +748,14 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
     client_orders = []
     completed_ids = set()
     for oid, rows in grouped.items():
-        if any(r["complete_time"] for r in rows):
+        completed_rows = [r for r in rows if r["complete_time"]]
+        if completed_rows:
             completed_ids.add(oid)
-        client_orders.append(max(rows, key=lambda r: (r["start_time"], r["complete_time"])))
+            # Keep a completed copy even if an older/incomplete duplicate has a
+            # later StartTime; daily stats and reward totals depend on it.
+            client_orders.append(max(completed_rows, key=lambda r: (r["start_time"], r["complete_time"])))
+        else:
+            client_orders.append(max(rows, key=lambda r: (r["start_time"], r["complete_time"])))
     client_orders = sorted(client_orders, key=lambda x: (x["start_time"], x["order_id"]), reverse=True)
     now = int(now_ts if now_ts is not None else time.time())
     ref_now = int(game_time) if game_time else now
@@ -762,6 +766,15 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
             exp = 0
         return not (exp > 0 and ref_now > 0 and exp <= ref_now)
     profile_ids = set(int(x) for x in ((profile or {}).get("available_order_ids") or []))
+    profile_valid = bool(profile and (
+        int(profile.get("rider_level") or 0) > 0
+        or int(profile.get("total_finish_count") or 0) > 0
+        or int(profile.get("total_money") or 0) > 0
+        or int(profile.get("next_refresh_ts") or 0) > 0
+        or profile_ids
+    ))
+    has_data = bool(profile_valid or _star_score(best) > 0
+                    or any(int(x.get("daily_accept_count") or 0) or int(x.get("rider_level") or 0) for x in cands))
 
     def _open_order(o):
         return (
@@ -771,7 +784,9 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
             and int(o["order_id"]) not in tracking_ids
             and _not_expired(o)
         )
-    if profile_ids:
+    if profile_valid:
+        # The profile dictionaries are authoritative for the current order list;
+        # an empty list must not resurrect stale heap orders from a past refresh.
         available_orders = [o for o in client_orders if int(o["order_id"]) in profile_ids and _open_order(o)]
     else:
         # 仅保留“能接到的订单”：无完成记录、未提交、未过期，也不在已接配送追踪中的订单。
@@ -786,18 +801,23 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
         next_ts = (int(game_time) if game_time else now) + raw_next
     else:
         next_ts = 0
-    level = int((profile or {}).get("rider_level") or best.get("rider_level") or 0)
-    total_finish = int((profile or {}).get("total_finish_count") or 0)
-    total_money = int((profile or {}).get("total_money") or 0)
-    if not profile:
+    if profile_valid:
+        level = int(profile.get("rider_level") or 0)
+        total_finish = int(profile.get("total_finish_count") or 0)
+        total_money = int(profile.get("total_money") or 0)
+        daily_accept = int(profile.get("daily_accept_count") or 0)
+        universe_count = int(profile.get("universe_count") or 0)
+        claimed_levels = profile.get("claimed_levels") or []
+        history = {"universeCount": universe_count, "totalMoney": total_money, "totalCount": total_finish}
+    else:
         hist0 = best.get("history") or {}
+        level = int(best.get("rider_level") or 0)
         total_finish = int(hist0.get("totalCount") or hist0.get("total_count") or 0)
         total_money = int(hist0.get("totalMoney") or hist0.get("total_money") or 0)
-    daily_accept = int((profile or {}).get("daily_accept_count") or best.get("daily_accept_count") or 0)
-    universe_count = int((profile or {}).get("universe_count") or 0)
-    claimed_levels = (profile or {}).get("claimed_levels") or best.get("claimed_levels") or []
-    history = ({"universeCount": universe_count, "totalMoney": total_money, "totalCount": total_finish}
-               if profile else (best.get("history") or {}))
+        daily_accept = int(best.get("daily_accept_count") or 0)
+        universe_count = 0
+        claimed_levels = best.get("claimed_levels") or []
+        history = hist0
     if not client_orders and profile:
         prev = None
         try:
@@ -807,7 +827,7 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
             prev = None
         if isinstance(prev, dict):
             prev_next = int(prev.get("next_refresh_ts") or 0)
-            same_cycle = prev_next == next_ts and (not next_ts or now < next_ts)
+            same_cycle = bool(next_ts and prev_next == next_ts and now < next_ts)
             same_progress = (
                 int(prev.get("rider_level") or 0) == level
                 and int(prev.get("total_finish_count") or 0) == total_finish
@@ -827,7 +847,7 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
                             completed_ids.add(int(x))
                         except Exception:
                             pass
-                    if profile_ids:
+                    if profile_valid:
                         available_orders = [o for o in client_orders if int(o["order_id"]) in profile_ids and _open_order(o)]
                         if not available_orders:
                             available_orders = [o for o in prev_avail if int(o["order_id"]) in profile_ids and _open_order(o)]
@@ -848,7 +868,7 @@ def _collect_star_express(snap, r, kps, hits, game_time=0, now_ts=None):
         -int(o.get("start_time") or 0), int(o.get("order_id") or 0)))
     out = {
         "captured_at": _now(),
-        "available": bool(profile or cands or client_orders),
+        "available": bool(profile_valid or cands or client_orders),
         "has_data": bool(has_data),
         "rider_level": level,
         "rider_max_level": 8,
@@ -1170,10 +1190,39 @@ def _foff_any(r, kp, names, default=None):
     return default
 
 
+def _read_size_scale(snap, r, addr, off_cache):
+    try:
+        kp = snap.u64(addr)
+        if kp not in off_cache:
+            off_cache[kp] = _foff_any(r, kp, ("sizeScale",), None)
+        off = off_cache[kp]
+        if off is None:
+            return 0.0
+        val = struct.unpack("<d", snap.read(addr + off, 8))[0]
+        return round(val, 4) if val == val and abs(val) != float("inf") else 0.0
+    except Exception:
+        return 0.0
+
+
+def _donated_star(scale):
+    try:
+        v = float(scale or 0)
+    except (TypeError, ValueError):
+        return 0
+    if not (v > 0) or v == float("inf"):
+        return 0
+    if v >= 90:
+        return 3
+    if v >= 30:
+        return 2
+    return 1
+
+
 def _collect_museum(snap, r, kps, hits):
     """Read 万礼馆 / Gallery donated creature data from GalleryModule/Museum objects."""
     t0 = time.perf_counter()
     donated = {}
+    size_offsets = {}
     display_cubes = []
     exhibits = []
     gallery_scalars = {}
@@ -1208,11 +1257,14 @@ def _collect_museum(snap, r, kps, hits):
                 if cfg <= 0:
                     continue
                 ts = int(f.get("timestamp") or 0)
+                scale = _read_size_scale(snap, r, val, size_offsets)
                 old = donated.get(cfg)
                 if old is None or ts >= old.get("timestamp", 0):
                     donated[cfg] = {
                         "config_id": cfg,
                         "color_variant": int(f.get("colorVariantId") or 0),
+                        "size_scale": scale,
+                        "star": _donated_star(scale),
                         "timestamp": ts,
                         "donated_at": _iso_from_ts(ts / 1000.0 if ts > 1e11 else ts) if ts else "",
                     }
@@ -1268,11 +1320,14 @@ def _collect_museum(snap, r, kps, hits):
                 if cfg <= 0:
                     continue
                 ts = int(f.get("timestamp") or 0)
+                scale = _read_size_scale(snap, r, a, size_offsets)
                 old = donated.get(cfg)
                 if old is None or ts >= old.get("timestamp", 0):
                     donated[cfg] = {
                         "config_id": cfg,
                         "color_variant": int(f.get("colorVariantId") or 0),
+                        "size_scale": scale,
+                        "star": _donated_star(scale),
                         "timestamp": ts,
                         "donated_at": _iso_from_ts(ts / 1000.0 if ts > 1e11 else ts) if ts else "",
                     }
@@ -1434,6 +1489,7 @@ def collect(snap, reader, uid=0, game_time=0, write=True, foreign_world=False):
             print("features_keep_own_world", key, flush=True)
         results["seconds"] = round(time.perf_counter() - t0, 2)
         return results
+    scan_failed = False
     try:
         names = _load_type_map()
         kps = {}
@@ -1449,6 +1505,19 @@ def collect(snap, reader, uid=0, game_time=0, write=True, foreign_world=False):
     except Exception as exc:
         print("features_scan_failed", type(exc).__name__, exc, flush=True)
         kps, hits = {}, {}
+        scan_failed = True
+    if scan_failed:
+        # A failed heap scan must not overwrite previously captured feature files.
+        for key in ("album", "habitat", "star_express", "blueprints", "museum"):
+            prev = None
+            try:
+                with open(os.path.join(STATE, FEATURE_FILES[key]), encoding="utf8") as f:
+                    prev = json.load(f)
+            except Exception:
+                prev = None
+            results[key] = prev if isinstance(prev, dict) and prev else {"available": False, "reason": "features_scan_failed"}
+        results["seconds"] = round(time.perf_counter() - t0, 2)
+        return results
 
     for key, fn in (
         ("album", lambda: _collect_album(snap, reader, kps, hits)),
@@ -1457,13 +1526,22 @@ def collect(snap, reader, uid=0, game_time=0, write=True, foreign_world=False):
         ("blueprints", lambda: _collect_blueprints(snap, reader, kps, hits, uid=uid)),
         ("museum", lambda: _collect_museum(snap, reader, kps, hits)),
     ):
+        failed = False
         try:
             res = fn()
         except Exception as exc:
             print("features_" + key + "_failed", type(exc).__name__, exc, flush=True)
-            res = {"captured_at": _now(), "available": False, "error": f"{type(exc).__name__}: {exc}"}
+            failed = True
+            prev = None
+            try:
+                with open(os.path.join(STATE, FEATURE_FILES[key]), encoding="utf8") as f:
+                    prev = json.load(f)
+            except Exception:
+                prev = None
+            res = prev if isinstance(prev, dict) and prev else {
+                "captured_at": _now(), "available": False, "error": f"{type(exc).__name__}: {exc}"}
         results[key] = res
-        if write:
+        if write and not failed:
             try:
                 _atomic_json(os.path.join(STATE, FEATURE_FILES[key]), res)
             except Exception as exc:

@@ -22,6 +22,10 @@ TVSHOP_CACHE_PATH = os.path.join(STATE, "tvshop_daily.json")
 TYPE_NAMES = [
     ("planet_tree", "Proto.EntityPlanetTreeInfo"),
     ("item", "Proto.Item"),
+    ("item_manager", "Proto.ItemManager"),
+    ("player_bag_info", "Proto.PlayerBagInfo"),
+    ("packet_module", "miHoYo.HYG.PacketModule"),
+    ("packet_data", "miHoYo.HYG.PacketData"),
     ("food_extension", "Proto.FoodExtension"),
     ("scene_base", "Proto.SceneBaseData"),
     ("world_owner", "Proto.WorldOwnerCompData"),
@@ -277,15 +281,23 @@ def _repeated_ptrs(snap, r, ptr, max_items=300):
     try:
         kp = snap.u64(ptr)
         fs = _fields(r, kp)
-        cnt_off = _offset(fs, "count_") or _offset(fs, "count")
-        arr_off = _offset(fs, "array") or _offset(fs, "values") or _offset(fs, "items")
+        cnt_off = _offset(fs, "count_")
+        if cnt_off is None:
+            cnt_off = _offset(fs, "count")
+        arr_off = _offset(fs, "array_")
+        if arr_off is None:
+            arr_off = _offset(fs, "array")
+        if arr_off is None:
+            arr_off = _offset(fs, "values")
+        if arr_off is None:
+            arr_off = _offset(fs, "items")
         if cnt_off is None:
             cnt_off = 0x18
         if arr_off is None:
             arr_off = 0x10
         cnt = _u32(snap, ptr, cnt_off)
         arr = snap.u64(ptr + arr_off)
-        if cnt <= 0 or not arr or cnt > 5000:
+        if cnt <= 0 or not arr or cnt > max(5000, int(max_items)):
             return []
         stride, _ = _array_info(snap, r, arr)
         if stride != 8:
@@ -306,7 +318,7 @@ def _dict_entries(snap, r, ptr, max_items=200):
         arr_off = _offset(fs, "_entries", 0x18)
         cnt = _i32(snap, ptr, cnt_off)
         arr = snap.u64(ptr + arr_off)
-        if cnt <= 0 or cnt > 5000 or not arr:
+        if cnt <= 0 or cnt > max(5000, int(max_items)) or not arr:
             return []
         stride, _ = _array_info(snap, r, arr)
         if stride <= 0 or stride > 256:
@@ -564,7 +576,143 @@ def _scan_objs(snap, kp, keep=None):
 
 # ---------- bags / luca ----------
 
-def _read_bag(snap, r, item_kp, food_ext_kp=0):
+def _bag_manager_items(snap, r, bag_info_kp, item_manager_kp):
+    """Items owned by the player's main bag managers only."""
+    if not bag_info_kp:
+        return [], 0
+    try:
+        bag_type_off = _foff(r, bag_info_kp, "bagType_")
+        if bag_type_off is None:
+            bag_type_off = _foff(r, bag_info_kp, "bag_type_", 0x30)
+        mgr_off = _foff(r, bag_info_kp, "itemManager_")
+        if mgr_off is None:
+            mgr_off = _foff(r, bag_info_kp, "item_manager_", 0x28)
+    except Exception:
+        return [], 0
+    seen = set()
+    out = []
+    managers = 0
+    try:
+        infos = _scan_objs(snap, bag_info_kp)
+    except Exception:
+        infos = []
+    for bi in infos:
+        try:
+            bag_type = _u32(snap, bi, bag_type_off)
+            if 1 <= bag_type <= 15 and bag_type not in (1, 2, 3, 9, 10, 12, 13, 14, 15):
+                continue
+            mgr = snap.u64(bi + mgr_off)
+            if not mgr:
+                continue
+            if item_manager_kp and not _is_class(snap, mgr, item_manager_kp):
+                continue
+            mgr_kp = item_manager_kp or snap.u64(mgr)
+            list_off = _foff(r, mgr_kp, "itemList_")
+            if list_off is None:
+                list_off = _foff(r, mgr_kp, "item_list_", 0x20)
+            list_ptr = snap.u64(mgr + list_off)
+            managers += 1
+            ptrs = _repeated_ptrs(snap, r, list_ptr, 20000)
+            for ip in ptrs:
+                if ip and ip not in seen:
+                    seen.add(ip)
+                    out.append(ip)
+        except Exception:
+            continue
+    return out, managers
+
+
+def _field_offset_contains(r, kp, needle, default=None):
+    for f in _fields(r, kp):
+        if f.get("is_static"):
+            continue
+        if needle in (f.get("name") or ""):
+            return int(f.get("offset") or 0)
+    return default
+
+
+def _packet_data_items(snap, r, pd_ptr, item_kp=0):
+    """Return (Proto.Item pointers, parsed_ok) from PacketData.AllPacketItems."""
+    if not pd_ptr:
+        return [], False
+    try:
+        pd_kp = snap.u64(pd_ptr)
+        pd_fields = _fields(r, pd_kp)
+        mt_off = _offset(pd_fields, "_managerType")
+        if mt_off is not None and _u32(snap, pd_ptr, mt_off) not in (0, 1):
+            return [], False
+        normal_off = _offset(pd_fields, "_isNormalBag")
+        if normal_off is not None and not _u8(snap, pd_ptr, normal_off):
+            return [], False
+        ap_off = _field_offset_contains(r, pd_kp, "AllPacketItems")
+        if ap_off is None:
+            return [], False
+        proto_dict = snap.u64(pd_ptr + ap_off)
+        if not proto_dict:
+            return [], False
+        pdict_kp = snap.u64(proto_dict)
+        dict_off = _foff(r, pdict_kp, "_dict")
+        if dict_off is None:
+            return [], False
+        dict_ptr = snap.u64(proto_dict + dict_off)
+        if not dict_ptr:
+            return [], False
+        ptrs = []
+        for _, val in _dict_entries(snap, r, dict_ptr, 20000):
+            if not val:
+                continue
+            if item_kp and not _is_class(snap, val, item_kp):
+                continue
+            ptrs.append(val)
+        return ptrs, True
+    except Exception:
+        return [], False
+
+
+def _bag_packet_items(snap, r, packet_module_kp, packet_data_kp, item_kp):
+    """Current normal bag items live in PacketModule._commonPacketData.
+
+    The client converts server ItemManager payloads into PacketData caches;
+    Proto.Item objects also linger for season bags, warehouse, orders and
+    garbage-collected stacks, so heap scanning over-counts stars/items.
+    """
+    empty_result = None
+    if packet_module_kp:
+        for pm in _scan_objs(snap, packet_module_kp):
+            try:
+                pm_kp = snap.u64(pm)
+                cp_off = _foff(r, pm_kp, "_commonPacketData")
+                if cp_off is None:
+                    continue
+                pd_ptr = snap.u64(pm + cp_off)
+                if not pd_ptr:
+                    continue
+                if packet_data_kp and not _is_class(snap, pd_ptr, packet_data_kp):
+                    continue
+                items, ok = _packet_data_items(snap, r, pd_ptr, item_kp)
+                if ok:
+                    if items:
+                        return items, True
+                    if empty_result is None:
+                        empty_result = (items, True)
+            except Exception:
+                continue
+    if packet_data_kp:
+        for pd_ptr in _scan_objs(snap, packet_data_kp):
+            try:
+                items, ok = _packet_data_items(snap, r, pd_ptr, item_kp)
+                if ok:
+                    if items:
+                        return items, True
+                    if empty_result is None:
+                        empty_result = (items, True)
+            except Exception:
+                continue
+    return empty_result or ([], False)
+
+
+def _read_bag(snap, r, item_kp, food_ext_kp=0, bag_info_kp=0, item_manager_kp=0,
+              packet_module_kp=0, packet_data_kp=0):
     """Deduplicated bag item stacks: list of config/count/star/guid.
 
     Cooked dishes keep their quality star in FoodExtension.cookProficiencyLevel_
@@ -582,7 +730,13 @@ def _read_bag(snap, r, item_kp, food_ext_kp=0):
         fpro_off = _foff(r, food_ext_kp, "cookProficiencyLevel_", 76) if food_ext_kp else None
     except Exception:
         return {}
-    for p in _scan_objs(snap, item_kp):
+    item_ptrs, packet_found = _bag_packet_items(snap, r, packet_module_kp, packet_data_kp, item_kp)
+    if not packet_found:
+        item_ptrs, managers = _bag_manager_items(snap, r, bag_info_kp, item_manager_kp)
+        if not managers:
+            print("extras_bag_fallback_scan", flush=True)
+            item_ptrs = _scan_objs(snap, item_kp)
+    for p in item_ptrs:
         try:
             cfg = _u32(snap, p, cfg_off)
             cnt = _u32(snap, p, cnt_off)
@@ -606,7 +760,6 @@ def _read_bag(snap, r, item_kp, food_ext_kp=0):
         except Exception:
             pass
     return out
-
 
 def _extract_id_count(snap, r, pair):
     """Read IdCountPair / RewardItemData-like object for (item_id, count)."""
@@ -782,9 +935,11 @@ def _read_shop(snap, r, idx):
                 "type": itype,
                 "page": page,
                 # 格连商店中该组商品为“备忘所需”列表（页1、限购/每次 10 的家具组）
-                "memo": bool(page == 1 and stock == 10 and amt == 10),
+                # Use the limited-stock range rather than exact stock == 10 so a
+                # sold-out memo item (stock 0) stays in the same group.
+                "memo": bool(page == 1 and amt == 10 and 0 <= stock <= 10),
                 # 页1 限购/每次 20 的为种子类，归入“缤纷园艺”
-                "seed": bool(page == 1 and stock == 20 and amt == 20),
+                "seed": bool(page == 1 and amt == 20 and 0 <= stock <= 20),
             })
         except Exception:
             pass
@@ -815,12 +970,14 @@ def _collect_shop(snap, r, idx, uid):
         except Exception as exc:
             print("extras_shop_cache_failed", type(exc).__name__, exc, flush=True)
         return fresh
+    day_key = _game_day_key()
     cache = _load_json(SHOP_CACHE_PATH)
-    if isinstance(cache, dict) and cache.get("items"):
+    if (isinstance(cache, dict) and cache.get("items")
+            and cache.get("day_key") == day_key):
         out = dict(cache)
         out["from_cache"] = True
         return out
-    return {"day_key": _game_day_key(), "items": [], "from_cache": False}
+    return {"day_key": day_key, "items": [], "from_cache": False}
 
 
 # ---------- npc ----------
@@ -1276,14 +1433,15 @@ def _read_npcs(snap, r, idx, uid=0, now_ts=None):
                 gift_raw.append(hex(gp))
             custom = ""
             try:
+                nick_kp = _class_ptr(r, idx.get("nick_name"))
                 nnd_ptr = snap.u64(ptr + _foff(r, fav_kp, "_nickNameData", 32))
                 if nnd_ptr:
                     nnd_kp = snap.u64(nnd_ptr)
                     nn_off = _foff(r, nnd_kp, "_npcNickName")
                     if nn_off is not None:
                         nn = snap.u64(nnd_ptr + nn_off)
-                        if nn and nn == _class_ptr(r, idx.get("nick_name")):
-                            c_off = _foff(r, nn, "_customNickName")
+                        if nn and nick_kp and _is_class(snap, nn, nick_kp):
+                            c_off = _foff(r, nick_kp, "_customNickName")
                             if c_off is not None:
                                 custom = _cs_string(snap, snap.u64(nn + c_off))
             except Exception:
@@ -1308,10 +1466,12 @@ def _read_npcs(snap, r, idx, uid=0, now_ts=None):
             c = comp_npcs.get(nid) or {}
             gm = c.get("gift_emotion_memory") or []
             today_gm = 0
+            gm_has_time = False
             for g in gm:
                 for k, v in g.items():
                     kl = k.lower()
                     if ("time" in kl or "date" in kl) and isinstance(v, int):
+                        gm_has_time = True
                         ts = v // 1000 if v > 10 ** 12 else v
                         if start <= ts < end:
                             today_gm += 1
@@ -1328,7 +1488,8 @@ def _read_npcs(snap, r, idx, uid=0, now_ts=None):
                     today_gift_acts += 1
             gift_records = len(gift_acts) or max(len(gm), len(gift_raw))
             chatted_today = bool(chat_today)
-            has_gift_time_data = bool(gift_acts or gm)
+            gift_acts_have_time = any(int(r.get("time") or 0) > 0 for r in gift_acts)
+            has_gift_time_data = bool(gift_acts_have_time or gm_has_time)
             if has_gift_time_data:
                 gifted_today = bool(today_gm > 0 or today_gift_acts > 0)
             else:
@@ -1618,12 +1779,14 @@ def _collect_tv_shop(snap, r, idx, uid):
         except Exception as exc:
             print("extras_tvshop_cache_failed", type(exc).__name__, exc, flush=True)
         return fresh
+    day_key = _game_day_key()
     cache = _load_json(TVSHOP_CACHE_PATH)
-    if isinstance(cache, dict) and cache.get("items"):
+    if (isinstance(cache, dict) and cache.get("items")
+            and cache.get("day_key") == day_key):
         out = dict(cache)
         out["from_cache"] = True
         return out
-    return {"available": False, "day_key": _game_day_key(), "items": [], "pages": []}
+    return {"available": False, "day_key": day_key, "items": [], "pages": []}
 
 
 def _weather_calendar_cfg():
@@ -1712,7 +1875,7 @@ def _calendar_day(cfg, d):
         return None
     day_num, _season = _season_weather_day(cfg, d)
     if day_num is not None:
-        mode_id = int(arr[day_num % len(arr)])
+        mode_id = int(arr[(day_num - 1) % len(arr)])
     else:
         doy = d.timetuple().tm_yday
         mode_id = int(arr[(doy - 1) % len(arr)])
@@ -2204,8 +2367,13 @@ def collect(snap, col, reader, uid=0):
         else:
             rep["forecast"] = _read_forecast(snap, r, idx, now_ts=rep["world"].get("game_time") or int(time.time()))
             item_kp = _class_ptr(r, idx.get("item"))
+            item_manager_kp = _class_ptr(r, idx.get("item_manager"))
+            bag_info_kp = _class_ptr(r, idx.get("player_bag_info"))
+            packet_module_kp = _class_ptr(r, idx.get("packet_module"))
+            packet_data_kp = _class_ptr(r, idx.get("packet_data"))
             food_ext_kp = _class_ptr(r, idx.get("food_extension"))
-            bag = _read_bag(snap, r, item_kp, food_ext_kp) if item_kp else {}
+            bag = _read_bag(snap, r, item_kp, food_ext_kp, bag_info_kp, item_manager_kp,
+                            packet_module_kp, packet_data_kp) if item_kp else {}
             rep["luca"] = _read_luca(snap, r, idx, bag)
             rep["shop"] = _collect_shop(snap, r, idx, uid)
             rep["tv_shop"] = _collect_tv_shop(snap, r, idx, uid)

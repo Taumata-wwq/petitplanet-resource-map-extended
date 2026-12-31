@@ -163,14 +163,22 @@ class Collector:
                 self.disc = json.load(f)
         except Exception:
             self.disc = None
-        sig = self.snap.u64(self.klass["core"])
         fresh = False
         if player_ready(self.disc) and self.disc.get("chosen_core"):
             try:
-                fresh = self.snap.u64(int(self.disc["chosen_core"]["address"], 16)) == sig
+                fresh = self.snap.u64(int(self.disc["chosen_core"]["address"], 16)) == self.klass["core"]
             except Exception:
                 fresh = False
-        if not self.disc or not fresh:
+        pointers = None
+        if fresh:
+            try:
+                with open(POINTERS, encoding="utf8") as f:
+                    loaded_pointers = json.load(f)
+                if isinstance(loaded_pointers, dict):
+                    pointers = loaded_pointers
+            except Exception:
+                pointers = None
+        if not self.disc or not fresh or pointers is None:
             import world_ops
             # uid is optional: world_ops auto-detects the local PlayerSyncData
             # from its camera position when no config/env UID exists.
@@ -179,12 +187,16 @@ class Collector:
                 raise RuntimeError("snapshot produced no state: player not ready")
             self.player_uid = int(report.get("player_uid") or self.player_uid or 0)
             self.disc = report
+            try:
+                with open(POINTERS, encoding="utf8") as f:
+                    pointers = json.load(f)
+            except Exception:
+                pointers = {}
         elif self.disc.get("player_uid"):
             # Reused discovery may be from the previous account after a
             # same-process switch; keep the account id consistent with it.
             self.player_uid = int(self.disc.get("player_uid") or self.player_uid or 0)
-        with open(POINTERS, encoding="utf8") as f:
-            self.pointers = json.load(f)
+        self.pointers = pointers if isinstance(pointers, dict) else {}
         self.core = int(self.disc["chosen_core"]["address"], 16)
         self.player_guid = str(self.disc["player_guid"])
         syncs = [s for s in self.disc.get("sync_candidates", []) if s.get("fields")]

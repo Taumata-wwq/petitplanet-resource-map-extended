@@ -291,10 +291,16 @@ def discover_world(snap, r, uid=None):
             pm["max_stamina"] = snap.u32(st + 0x58)
     report["entity_pointers"] = len(matches["entity"])
     report["discovery_s"] = round(time.perf_counter() - t0, 3)
+    def _secret_key(key):
+        kl = str(key).lower()
+        if kl == "nickname" or kl == "uid":
+            return True
+        if kl.endswith("_uid") or kl.startswith("uid_"):
+            return True
+        return kl in ("userid", "user_id", "playerid", "player_id")
     def _redact(obj):
         if isinstance(obj, dict):
-            return {k: _redact(v) for k, v in obj.items()
-                    if "uid" not in str(k).lower() and k != "nickname"}
+            return {k: _redact(v) for k, v in obj.items() if not _secret_key(k)}
         if isinstance(obj, list):
             return [_redact(v) for v in obj]
         return obj

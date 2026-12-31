@@ -626,7 +626,11 @@ def _codex_view_version(owner=None):
 
 
 def _codex_cache_paths(owner=None):
-    return [os.path.join(STATE, "codex_objects.json")]
+    return [
+        os.path.join(STATE, "codex_objects.json"),
+        os.path.join(STATE, "codex_progress.json"),
+        os.path.join(STATE, "codex_variants.json"),
+    ]
 
 
 def _clear_codex_files(paths):
@@ -1226,6 +1230,29 @@ class Handler(BaseHTTPRequestHandler):
         return (self._host_ok() and self._origin_ok() and
                 self.headers.get("X-PetitPlanet-Action") == "1")
 
+    def _read_post_body(self, limit):
+        """Consume the request body so HTTP/1.1 keep-alive stays synchronized."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            self.close_connection = True
+            return None
+        if n <= 0:
+            return b""
+        if n > limit:
+            remaining = n
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+            return None
+        data = self.rfile.read(n)
+        if len(data) != n:
+            self.close_connection = True
+            return None
+        return data
+
     def _wildlife(self, payload=None):
         from urllib.parse import parse_qs, urlsplit
         write = payload is not None
@@ -1522,6 +1549,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?", 1)[0]
         try:
+            raw = self._read_post_body(8192)
+            if raw is None:
+                self._json(413, {"ok": False, "error": "payload_too_large"})
+                return
             if not self._local_write_ok():
                 self._json(403, {"ok": False, "error": "forbidden"})
                 return
@@ -1549,10 +1580,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(500, r)
                 return
             if path == "/api/theme":
-                n = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(n) if 0 < n < 4096 else b"{}"
                 try:
                     body = json.loads(raw.decode("utf8") or "{}")
+                    if not isinstance(body, dict):
+                        raise ValueError("not_object")
                 except Exception:
                     self._json(400, {"ok": False, "error": "bad_json"})
                     return
@@ -1562,22 +1593,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "theme": body.get("theme")})
                 return
             if path == "/api/update/prepare":
-                n = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(n) if 0 < n < 8192 else b"{}"
                 try:
                     body = json.loads(raw.decode("utf8") or "{}")
+                    if not isinstance(body, dict):
+                        raise ValueError("not_object")
                 except Exception:
                     self._json(400, {"ok": False, "error": "bad_json"})
                     return
-                version = body.get("version") if isinstance(body, dict) else None
+                version = body.get("version")
                 try:
                     self._json(200, update_manager.prepare_update(version=version))
                 except update_manager.UpdateError as exc:
                     self._json(502, {"ok": False, "error": str(exc)})
                 return
             if path == "/api/wildlife":
-                n = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(n) if 0 < n < 4096 else b""
                 self._wildlife(raw.decode("utf8", "replace"))
                 return
             if path == "/api/codex/capture":
@@ -1588,10 +1617,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, clear_codex_cache(version))
                 return
             if path == "/api/auto":
-                n = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(n) if 0 < n < 4096 else b"{}"
                 try:
                     body = json.loads(raw.decode("utf8") or "{}")
+                    if not isinstance(body, dict):
+                        raise ValueError("not_object")
                 except Exception:
                     self._json(400, {"ok": False, "error": "bad_json"})
                     return

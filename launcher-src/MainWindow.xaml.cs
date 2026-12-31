@@ -1046,7 +1046,12 @@ namespace PetitPlanetMap
             try
             {
                 string data = Json.GetString(msg, "dataUrl");
-                if (string.IsNullOrEmpty(data)) { SetError("导出失败：页面未返回图像数据"); return; }
+                if (string.IsNullOrEmpty(data))
+                {
+                    SetError("导出失败：页面未返回图像数据");
+                    await SendExportResultAsync("map", false, "页面未返回图像数据", false);
+                    return;
+                }
                 int comma = data.IndexOf(',');
                 string b64 = comma >= 0 ? data.Substring(comma + 1) : data;
                 byte[] bytes = Convert.FromBase64String(b64);
@@ -1058,13 +1063,20 @@ namespace PetitPlanetMap
                     AddExtension = true,
                     DefaultExt = ".png"
                 };
-                if (dlg.ShowDialog(this) != true) { SetInfo("已取消导出地图 PNG"); return; }
+                if (dlg.ShowDialog(this) != true)
+                {
+                    SetInfo("已取消导出地图 PNG");
+                    await SendExportResultAsync("map", false, "已取消导出地图 PNG", true);
+                    return;
+                }
                 await Task.Run(() => File.WriteAllBytes(dlg.FileName, bytes));
                 SetInfo("已导出地图 PNG：" + dlg.FileName);
+                await SendExportResultAsync("map", true, "已导出地图 PNG：" + Path.GetFileName(dlg.FileName), false);
             }
             catch (Exception ex)
             {
                 SetError("导出地图 PNG 失败：" + ex.Message);
+                await SendExportResultAsync("map", false, ex.Message, false);
             }
         }
 
@@ -1073,7 +1085,12 @@ namespace PetitPlanetMap
             try
             {
                 string content = Json.GetString(msg, "content");
-                if (string.IsNullOrEmpty(content)) { SetError("导出失败：页面未返回 JSON 数据"); return; }
+                if (string.IsNullOrEmpty(content))
+                {
+                    SetError("导出失败：页面未返回 JSON 数据");
+                    await SendExportResultAsync("json", false, "页面未返回 JSON 数据", false);
+                    return;
+                }
                 var dlg = new Microsoft.Win32.SaveFileDialog
                 {
                     Title = "导出 JSON 数据",
@@ -1082,14 +1099,38 @@ namespace PetitPlanetMap
                     AddExtension = true,
                     DefaultExt = ".json"
                 };
-                if (dlg.ShowDialog(this) != true) { SetInfo("已取消导出 JSON"); return; }
+                if (dlg.ShowDialog(this) != true)
+                {
+                    SetInfo("已取消导出 JSON");
+                    await SendExportResultAsync("json", false, "已取消导出 JSON", true);
+                    return;
+                }
                 await Task.Run(() => File.WriteAllText(dlg.FileName, content, new System.Text.UTF8Encoding(false)));
                 SetInfo("已导出 JSON 数据：" + dlg.FileName);
+                await SendExportResultAsync("json", true, "已导出 JSON 数据：" + Path.GetFileName(dlg.FileName), false);
             }
             catch (Exception ex)
             {
                 SetError("导出 JSON 数据失败：" + ex.Message);
+                await SendExportResultAsync("json", false, ex.Message, false);
             }
+        }
+
+        private async Task SendExportResultAsync(string kind, bool ok, string message, bool cancelled)
+        {
+            try
+            {
+                var payload = new Dictionary<string, object>
+                {
+                    ["kind"] = kind,
+                    ["ok"] = ok,
+                    ["message"] = message ?? "",
+                    ["error"] = ok ? "" : (message ?? ""),
+                    ["cancelled"] = cancelled
+                };
+                await ExecuteScriptSafeAsync("if(window.ppExportResult){window.ppExportResult(" + Json.Stringify(payload) + ");}");
+            }
+            catch { }
         }
 
         public async Task ExitAppAsync()

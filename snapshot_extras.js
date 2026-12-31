@@ -38,8 +38,8 @@
         resolve(v);
       };
       const onKey = (ev) => {
-        if (ev.key === "Escape") { ev.preventDefault(); done(false); }
-        else if (ev.key === "Enter") { ev.preventDefault(); done(true); }
+        if (ev.key === "Escape") { ev.preventDefault(); ev.stopImmediatePropagation(); done(false); }
+        else if (ev.key === "Enter") { ev.preventDefault(); ev.stopImmediatePropagation(); done(true); }
       };
       mask.addEventListener("click", (ev) => {
         if (ev.target === mask) { done(false); return; }
@@ -315,7 +315,10 @@
     }
   }
   function closeAccentRgbPicker() {
-    document.querySelectorAll(".pp-rgb-mask").forEach((el) => el.remove());
+    document.querySelectorAll(".pp-rgb-mask").forEach((el) => {
+      if (typeof el.__ppCleanup === "function") el.__ppCleanup();
+      else el.remove();
+    });
   }
   function openAccentRgbPicker(initialHex, onApply) {
     closeAccentRgbPicker();
@@ -380,13 +383,15 @@
     };
     bindNum(nR, "r"); bindNum(nG, "g"); bindNum(nB, "b");
     const onKey = (ev) => {
-      if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); close(); }
-      else if (ev.key === "Enter") { ev.preventDefault(); ev.stopPropagation(); confirm(); }
+      if (ev.key === "Escape") { ev.preventDefault(); ev.stopImmediatePropagation(); close(); }
+      else if (ev.key === "Enter") { ev.preventDefault(); ev.stopImmediatePropagation(); confirm(); }
     };
     const close = () => {
       document.removeEventListener("keydown", onKey, true);
+      mask.__ppCleanup = null;
       mask.remove();
     };
+    mask.__ppCleanup = close;
     const confirm = () => {
       const hex = rgbToHex(rgb.r, rgb.g, rgb.b);
       close();
@@ -736,6 +741,7 @@
     if (!extrasChanged && !captureChanged) return;
     if (modalKey === "shop" || modalKey === "npc" || modalKey === "ach" || modalKey === "forecast") renderActiveWindow();
     else if (modalKey === "cr") refreshCRData();
+    else if (modalKey === "other") refreshOther();
     else if (modalKey === "wildlife" && !wlView.loading) loadWildlife();
     // 保持已打开的背包数量浮层与最新背包数据同步。
     if (extrasChanged) refreshBagPopovers();
@@ -759,6 +765,7 @@
     Object.assign(DATA.host, s);
     if (DATA.host.mode !== "auto") DATA.host.mode = "single";
     if (DATA.host.extent !== "plan") DATA.host.extent = "main";
+    window.__captureBusy = !!(DATA.host.busy || DATA.host.starting || DATA.host.capturing || DATA.host.manualBusy);
     renderControlBar();
   }
   window.ppSetHostState = function (s) { applyHostState(s); };
@@ -1086,6 +1093,8 @@
       titleAttr: modalTitleEl ? modalTitleEl.title : "",
       nodes: Array.from(modalBodyEl.childNodes),
       scrolls,
+      capturedAt: lastCapturedAt,
+      extrasAt: extrasStamp(DATA.extras),
     };
   }
   function restoreModalFromStack(prev) {
@@ -1100,6 +1109,15 @@
       const apply = () => { for (const s of prev.scrolls) { try { s.el.scrollTop = s.top; s.el.scrollLeft = s.left; } catch (_) { } } };
       apply();
       requestAnimationFrame(apply);
+    }
+    // A capture may have completed while a child window was open; refresh the
+    // restored data-driven panel instead of leaving its captured DOM stale.
+    const changedWhileAway =
+      (!!lastCapturedAt && !!prev.capturedAt && lastCapturedAt !== prev.capturedAt) ||
+      (extrasStamp(DATA.extras) !== prev.extrasAt);
+    if (changedWhileAway) {
+      if (prev.key === "other") refreshOther();
+      else if (prev.key === "shop" || prev.key === "npc" || prev.key === "ach" || prev.key === "forecast") renderActiveWindow();
     }
     if (prev.key === "npc" && pendingGiftReturn) {
       const p = pendingGiftReturn;
@@ -1135,7 +1153,7 @@
   function openModal(key, title, sub) {
     ensureModal();
     closeNpcGiftPop();
-    if (key !== "cr") modalStack.length = 0;
+    if (key !== "cr" && key !== "other") modalStack.length = 0;
     modalKey = key;
     modalWinEl.dataset.key = key;
     modalTitleEl.textContent = title || "";
@@ -1152,8 +1170,8 @@
     closeAccentRgbPicker();
     closeRecipeMaterialPop();
     closeNpcGiftPop();
-    // 从其他窗口跳转进入图鉴时，关闭图鉴应回到原窗口与原滚动位置。
-    if (all !== true && modalKey === "cr" && modalStack.length) {
+    // 从其他窗口跳转进入图鉴/其他查询时，关闭后应回到原窗口与原滚动位置。
+    if (all !== true && (modalKey === "cr" || modalKey === "other") && modalStack.length) {
       const prev = modalStack.pop();
       restoreModalFromStack(prev);
       if (prev && prev.key) navReturnToModal(prev.key);
@@ -2903,7 +2921,7 @@
   ];
   const otherState = {
     tab: "star",
-    loading: {}, loaded: {}, error: {}, data: {}, _promise: {},
+    loading: {}, loaded: {}, error: {}, data: {}, _promise: {}, _refreshPending: {},
     cardsQuery: "", cardsMajor: "全部", cardsSub: "全部", cardsSort: { key: "name", dir: 1 }, cardsSel: null,
     albumFilter: "all", albumQuery: "", albumSel: null,
     habTab: "habitat", habSel: null, bpSel: null,
@@ -2916,8 +2934,9 @@
     return `<div class="pp-empty">${esc(msg)}</div>`;
   }
   function otherErrorHtml(tab) {
+    if (otherState.error[tab]) return otherEmptyHtml(otherState.error[tab]);
     if (otherState.loading[tab] || !otherState.loaded[tab]) return otherEmptyHtml("加载中…");
-    return otherEmptyHtml(otherState.error[tab] || "暂无可显示的数据");
+    return otherEmptyHtml("暂无可显示的数据");
   }
   function openOther(opts = {}) {
     if (modalKey && modalKey !== "other") {
@@ -2929,7 +2948,9 @@
     openModal("other", "其他查询", "星订单 / 创想卡集 / 相册 / 小栖地 / 万礼馆");
     buildOther();
     renderOther();
-    ensureOtherLoaded(tab);
+    // Always revalidate the active tab when the window is opened: a capture
+    // may have updated the feature files while this window was closed.
+    ensureOtherLoaded(tab, true);
     ensureCollectionLoaded().then(() => { if (modalKey === "other") renderOther(); });
     if (typeof state !== "undefined" && state.starMap) DATA.stars = Object.assign({}, state.starMap);
   }
@@ -2950,12 +2971,15 @@
       if (tab === otherState.tab) return;
       otherState.tab = tab;
       renderOther();
-      ensureOtherLoaded(tab);
+      ensureOtherLoaded(tab, true);
     });
   }
   function ensureOtherLoaded(tab, force) {
     if (!force && otherState.loaded[tab]) return Promise.resolve(true);
-    if (otherState.loading[tab]) return otherState._promise[tab] || Promise.resolve(false);
+    if (otherState.loading[tab]) {
+      if (force) otherState._refreshPending[tab] = true;
+      return otherState._promise[tab] || Promise.resolve(false);
+    }
     otherState.loading[tab] = true;
     otherState.error[tab] = "";
     if (!otherState.loaded[tab] && !otherState.data[tab]) renderOther();
@@ -3001,12 +3025,17 @@
           if (museumCat) { otherState.data.museumCat = museumCat; DATA.museumCat = museumCat; }
           if (!otherState.data.habitat && !otherState.data.habitatCat) otherState.error[tab] = "小栖地数据不可用";
         }
-        otherState.loaded[tab] = true;
+        otherState.loaded[tab] = !otherState.error[tab];
       } catch (_) {
         otherState.error[tab] = "加载失败，请重试";
+        otherState.loaded[tab] = false;
       } finally {
         otherState.loading[tab] = false;
         delete otherState._promise[tab];
+        if (otherState._refreshPending[tab]) {
+          otherState._refreshPending[tab] = false;
+          ensureOtherLoaded(tab, true);
+        }
       }
       if (modalKey === "other" && otherState.tab === tab) renderOther();
       return !!otherState.data[tab] || (tab === "habitat" && !!otherState.data.habitatCat);
@@ -3018,7 +3047,7 @@
     if (modalKey !== "other") return;
     const tab = otherState.tab;
     if (tab === "cards") { renderOther(); return; }
-    if (otherState.loading[tab]) return;
+    if (otherState.loading[tab]) { otherState._refreshPending[tab] = true; return; }
     ensureOtherLoaded(tab, true);
   }
   function renderOther() {
@@ -3063,9 +3092,10 @@
       return exp > 0 && gameTime > 0 && exp <= gameTime;
     };
     const tracked = new Set((d.tracked_order_ids || []).map(String));
-    const availOrders = Array.isArray(d.available_client_orders) ? d.available_client_orders : [];
+    const hasAvailOrders = Array.isArray(d.available_client_orders);
+    const availOrders = hasAvailOrders ? d.available_client_orders : [];
     const clientOrders = Array.isArray(d.client_orders) ? d.client_orders : [];
-    const rawOrders = availOrders.length ? availOrders
+    const rawOrders = hasAvailOrders ? availOrders
       : clientOrders.filter((o) => !o.complete_time && !o.is_submitting && !tracked.has(String(o.order_id)));
     const orders = rawOrders.filter((o) => !isExpired(o))
       .slice().sort((a, b) => ((Number(b.reward || 0) + Number(b.extra_fee || 0)) - (Number(a.reward || 0) + Number(a.extra_fee || 0))) || (Number(b.start_time || 0) - Number(a.start_time || 0)));
@@ -3093,6 +3123,12 @@
       <div class="pp-star-info-item"><span>今日收益</span><b>${esc(todayMoney)}</b></div>
       <div class="pp-star-info-item"><span>历史收益</span><b>${esc(totalMoney)}</b></div>
     </div>`;
+    const nextRefreshTs = Number(d.next_refresh_ts || 0);
+    const nowForRefresh = gameTime > 0 ? gameTime : (Date.now() / 1000);
+    const refreshDue = nextRefreshTs > 0 && nowForRefresh >= nextRefreshTs;
+    const refreshNoteHtml = refreshDue
+      ? `<div class="pp-other-note wide pp-star-refresh-due">已过星订单刷新时间，当前仍显示上次抓取的订单；请在游戏内打开星订单界面后重新抓取。</div>`
+      : "";
     const cardsHtml = orders.length ? `<div class="pp-other-orderlist pp-star-orderlist">${orders.map((o) => {
       const info = starOrderDishInfo(o);
       const npc = npcName(o.npc_id, "友邻 #" + o.npc_id);
@@ -3116,7 +3152,7 @@
         </div>
       </div>`;
     }).join("")}</div>` : `<div class="pp-empty">暂无可配送订单</div>`;
-    return `<div class="pp-other-pane pp-star-pane">${infoHtml}${cardsHtml}</div>`;
+    return `<div class="pp-other-pane pp-star-pane">${infoHtml}${refreshNoteHtml}${cardsHtml}</div>`;
   }
 
   // ---- 创想卡集 ----
@@ -3402,10 +3438,14 @@
   function albumImageUrl(photoId, size) {
     return `/api/album/image/${encodeURIComponent(String(photoId))}?size=${size === "thumb" ? "thumb" : "full"}`;
   }
+  let albumBigSeq = 0;
   function renderOtherAlbumBig(cur) {
     const big = $("ppOtherAlbumBig");
     if (!big) return;
-    big.classList.remove("ready");
+    const seq = ++albumBigSeq;
+    const current = () => seq === albumBigSeq && big.isConnected;
+    big.classList.remove("ready", "pp-img-missing");
+    big.removeAttribute("data-fb");
     if (!cur) {
       big.innerHTML = `<div class="pp-empty">请选择一张照片</div>`;
       return;
@@ -3417,16 +3457,22 @@
     const full = big.querySelector(".pp-album-full");
     const preview = big.querySelector(".pp-album-preview");
     const finish = () => {
+      if (!current() || full.parentNode !== big) return;
+      big.classList.remove("pp-img-missing");
+      big.removeAttribute("data-fb");
       big.classList.add("ready");
       if (preview) setTimeout(() => { if (preview.parentNode === big) preview.remove(); }, 240);
     };
     if (!full) { finish(); return; }
     full.addEventListener("load", finish, { once: true });
     full.addEventListener("error", () => {
+      if (!current() || full.parentNode !== big) return;
       if (preview) {
         full.style.display = "none";
         preview.style.filter = "none";
         preview.style.opacity = "1";
+        big.classList.remove("pp-img-missing");
+        big.removeAttribute("data-fb");
         big.classList.add("ready");
       } else {
         big.innerHTML = `<div class="pp-img-missing">原图加载失败</div>`;
@@ -4128,6 +4174,16 @@
     }
     return out;
   }
+  function museumDonatedStar(it) {
+    if (!it) return 0;
+    const s = Math.round(Number(it.star || 0));
+    if (s >= 1 && s <= 3) return s;
+    const scale = Number(it.size_scale != null ? it.size_scale : it.sizeScale);
+    if (!Number.isFinite(scale) || scale <= 0) return 0;
+    if (scale >= 90) return 3;
+    if (scale >= 30) return 2;
+    return 1;
+  }
   function museumBagStarInfo(cfg) {
     const key = String(cfg);
     const stars = (DATA.extras && DATA.extras.bag_stars) || {};
@@ -4147,6 +4203,13 @@
       byStar, total: starTotal || invCount, maxStar, maxVariants,
       hasRainbow: maxVariants > 0,
     };
+  }
+  function museumBagStarTip(bag) {
+    if (!bag) return "背包有更高星级";
+    const parts = [];
+    if (bag.maxStar > 0) parts.push(`${bag.maxStar}★`);
+    if (bag.hasRainbow) parts.push("MAX");
+    return parts.length ? `背包中有 ${parts.join(" / ")}` : "背包有更高星级";
   }
   function museumCreatureMap() {
     const map = new Map();
@@ -4188,6 +4251,8 @@
       const inBag = bag.total > 0;
       const cStar = codexStars(cfg) || 0;
       const codexLocked = !codexUnlocked(cfg);
+      const donatedStar = isDonated ? museumDonatedStar(it) : 0;
+      const displayStar = isDonated ? (donatedStar || cStar) : bag.maxStar;
       const donatedRainbow = !!(it && it.color_variant);
       const bagRainbow = inBag && bag.hasRainbow;
       const rainbow = donatedRainbow || (!isDonated && bagRainbow);
@@ -4195,7 +4260,7 @@
       const bagHigh = inBag && (bag.maxStar >= 2 || bagRainbow);
       const bagRainbowUpgrade = isDonated && inBag && bagRainbow && !donatedRainbow;
       const bagHigher = isDonated && inBag && (
-        (bag.maxStar > cStar) || bagRainbowUpgrade
+        (!donatedRainbow && donatedStar > 0 && bag.maxStar > donatedStar) || bagRainbowUpgrade
       );
       const zoneKey = cat.creature_zone[cfg] || "";
       const zone = cat.zones.find((z) => z.key === zoneKey) || null;
@@ -4205,6 +4270,7 @@
       const priority = bagOnly ? 0 : (isDonated && !placed ? 1 : (bagHigher ? 2 : 3));
       rows.push({
         cfg, it, ent, isDonated, placed, exhibits: placedMap[cfg] || [], bag, inBag, cStar,
+        donatedStar, displayStar,
         codexLocked, rainbow, donatedRainbow, bagRainbow, bagRainbowUpgrade,
         bagOnly, bagHigh, bagHigher,
         zoneKey: zone ? zone.key : (hallId + ":" + zoneName),
@@ -4275,12 +4341,12 @@
             <div class="pp-cr-grouphead"><span class="pp-cr-grouptitle">${esc(z.name)}</span><span class="pp-cr-groupcount">${z.rows.length} 种</span></div>
             <div class="pp-museum-grid">${z.rows.map((r) => {
               const cfg = String(r.cfg);
-              const stars = r.cStar;
+              const stars = r.displayStar;
               const starHtml = r.rainbow ? `<span class="pp-max">MAX</span>` : (stars ? starIconsHtml(stars) : `<span class="pp-museum-star-empty">—</span>`);
               const img = otherMuseumIcon(Number(cfg));
               const donatedAt = r.isDonated && r.it && r.it.donated_at ? rawTime(r.it.donated_at) : "—";
               return `<div class="pp-museum-card${r.codexLocked ? " codexlocked" : ""}" data-museum-cfg="${esc(cfg)}">
-                <div class="pp-oc-art"><img src="${esc(img)}" alt="">${r.bagHigher ? `<span class="pp-craft-q" data-tip="背包有更高星级">?</span>` : ""}</div>
+                <div class="pp-oc-art"><img src="${esc(img)}" alt="">${r.bagHigher ? `<span class="pp-craft-q" data-tip="${esc(museumBagStarTip(r.bag))}">?</span>` : ""}</div>
                 <div class="pp-museum-text">
                   <div class="pp-museum-line1"><button type="button" class="pp-museum-name" data-jump-kind="creature" data-jump-id="${esc(cfg)}" title="在万象收藏中查看">${esc(otherMuseumName(Number(cfg)))}</button><span class="pp-museum-star">${starHtml}</span></div>
                   <div class="pp-museum-line2">${esc(donatedAt)}</div>
@@ -4364,15 +4430,16 @@
   function shopItemIsMemo(it) {
     if (!it) return false;
     if (it.memo === true) return true;
-    if (it.memo === false) return false;
-    return Number(it.page) === 1 && Number(it.stock) === 10 && Number(it.amount) === 10;
+    const stock = Number(it.stock);
+    return Number(it.page) === 1 && Number(it.amount) === 10 && stock >= 0 && stock <= 10;
   }
   function shopItemIsSeed(it) {
     if (!it) return false;
     // 名称含“种子”时优先判定，避免后端 stock/amount 标记缺失把种子归入其他商品。
     if (/种子/.test(String(it.name || ""))) return true;
     if (it.seed === true) return true;
-    return Number(it.page) === 1 && Number(it.stock) === 20 && Number(it.amount) === 20;
+    const stock = Number(it.stock);
+    return Number(it.page) === 1 && Number(it.amount) === 20 && stock >= 0 && stock <= 20;
   }
   function shopCurrency(id) {
     const inv = (DATA.extras && DATA.extras.bag_inventory) || {};
@@ -4389,6 +4456,7 @@
   function openShop() {
     openModal("shop", "商店一览", "格连商店 · 络米电视购 · 今日商品");
     renderShop();
+    if (!DATA.extras) loadExtras();
   }
   const TV_PAGE_LABEL = { 1: "每日上新", 9: "潮星好物", 10: "星选路面" };
   function tvPages() {
@@ -4570,6 +4638,7 @@
   function openNpc() {
     openModal("npc", "友邻状态", "左侧选择友邻 · 右侧查看全部档案");
     renderNpc();
+    if (!DATA.extras) loadExtras();
   }
   function npcDateOnly(iso) {
     if (!iso) return "—";
@@ -5042,7 +5111,9 @@
     renderWildlife();
     loadWildlife();
   }
+  let wlLoadSeq = 0;
   async function loadWildlife(retry) {
+    const seq = ++wlLoadSeq;
     wlView.loading = true;
     if (modalKey === "wildlife") renderWildlife();
     try {
@@ -5055,6 +5126,7 @@
       const r = await fetch("/api/wildlife?" + q, { cache: "no-store" });
       let j = null;
       try { j = await r.json(); } catch (_) { j = null; }
+      if (seq !== wlLoadSeq) return;
       if (j && j.ok) {
         wlView.data = j; wlView.error = "";
         if (j.island) wlView.island = Number(j.island);
@@ -5066,8 +5138,10 @@
         wlView.error = "生物统计暂不可用（" + ((j && j.error) || ("HTTP " + r.status)) + "）";
       }
     } catch (_) {
+      if (seq !== wlLoadSeq) return;
       wlView.error = "无法连接本地服务";
     }
+    if (seq !== wlLoadSeq) return;
     wlView.loading = false;
     if (modalKey === "wildlife") renderWildlife();
   }
@@ -5307,6 +5381,7 @@
   function openAch() {
     openModal("ach", "足迹成就", "真实名称 / 分类 / 阶段进度 · 支持置顶与筛选");
     renderAch();
+    if (!DATA.extras) loadExtras();
   }
   function achModel() {
     const exAch = (DATA.extras && DATA.extras.achievements) || {};
@@ -5346,8 +5421,28 @@
     rows.sort((a, b) => a.group - b.group);
     return { rows, categories: hbAch.categories || {}, journeys: hbAch.journeys || {}, exItems };
   }
+  let achComposing = false;
+  function captureModalFocus() {
+    const el = document.activeElement;
+    if (!el || !modalBodyEl || !modalBodyEl.contains(el)) return null;
+    const out = { id: el.id || "" };
+    try {
+      if (typeof el.selectionStart === "number") { out.start = el.selectionStart; out.end = el.selectionEnd; }
+    } catch (_) { }
+    return out.id ? out : null;
+  }
+  function restoreModalFocus(st) {
+    if (!st || !st.id) return;
+    const el = $(st.id);
+    if (!el || !modalBodyEl || !modalBodyEl.contains(el)) return;
+    try {
+      el.focus({ preventScroll: true });
+      if (st.start != null && typeof el.setSelectionRange === "function") el.setSelectionRange(st.start, st.end);
+    } catch (_) { }
+  }
   function renderAch() {
     if (modalKey !== "ach") return;
+    const focusState = captureModalFocus();
     const m = achModel();
     const all = m.rows;
     const cats = Array.from(new Set(all.map((x) => x.category || "其他"))).sort((x, y) => x.localeCompare(y, "zh-CN"));
@@ -5425,7 +5520,12 @@
     const cat = $("ppAchCat"); if (cat) cat.addEventListener("change", () => { achState.category = cat.value; saveAchPins(); renderAch(); });
     const unf = $("ppAchUnfinished"); if (unf) unf.addEventListener("change", () => { achState.onlyUnfinished = unf.checked; saveAchPins(); renderAch(); });
     const hid = $("ppAchHidden"); if (hid) hid.addEventListener("change", () => { achState.showHidden = hid.checked; saveAchPins(); renderAch(); });
-    const srch = $("ppAchSearch"); if (srch) srch.addEventListener("input", () => { achState.search = srch.value || ""; saveAchPins(); renderAch(); });
+    const srch = $("ppAchSearch");
+    if (srch) {
+      srch.addEventListener("compositionstart", () => { achComposing = true; });
+      srch.addEventListener("compositionend", () => { achComposing = false; achState.search = srch.value || ""; saveAchPins(); renderAch(); });
+      srch.addEventListener("input", () => { achState.search = srch.value || ""; saveAchPins(); if (!achComposing) renderAch(); });
+    }
     modalBodyEl.querySelectorAll("[data-pin]").forEach((b) => b.addEventListener("click", () => {
       const k = b.getAttribute("data-pin");
       if (achState.pinned.has(k)) achState.pinned.delete(k); else achState.pinned.add(k);
@@ -5448,6 +5548,7 @@
       const scroller2 = modalBodyEl ? modalBodyEl.querySelector(".pp-simple") : null;
       if (scroller2) scroller2.scrollTop = sc;
     }));
+    restoreModalFocus(focusState);
   }
 
   // ---------------- weather forecast ----------------
@@ -5520,6 +5621,7 @@
     openModal("forecast", "天气预报", "气象钟 · 每日 06:00 更新");
     fcDayIdx = 0;
     renderForecast();
+    if (!DATA.extras) loadExtras();
   }
   function renderForecast() {
     if (modalKey !== "forecast") return;
@@ -5815,11 +5917,15 @@
     const sel = loadExportSelection();
     const keys = EXPORT_ITEMS.map((x) => x.key).filter((k) => sel.has(k));
     if (!keys.length) { toast("请先选择要导出的数据"); return; }
-    if (keys.includes("codex") || keys.includes("recipes")) await ensureCollectionLoaded();
+    const needsCollection = keys.includes("codex") || keys.includes("recipes");
     const btn = $("ppSetExportJson");
     if (btn) { btn.disabled = true; btn.textContent = "正在整理…"; }
     try {
       if (!DATA.loaded) await loadStatic();
+      if (needsCollection) {
+        const ok = await ensureCollectionLoaded();
+        if (!ok || !DATA.loaded) throw new Error("图鉴/菜谱数据尚未加载完成，请稍后重试");
+      }
       await Promise.all([loadStarsAndVariants(), loadExtras()]);
       const out = {};
       for (const k of keys) out[k] = EXPORT_BUILDERS[k]();
@@ -5830,7 +5936,7 @@
       const fn = `PetitPlanet-data-${stamp}${keys.length === 1 ? "-" + keys[0] : ""}.json`;
       if (hasHost()) {
         postHost({ type: "exportJson", content: text, filename: fn });
-        toast(`已导出 ${keys.length} 项数据为 JSON`);
+        toast("请在保存对话框中选择导出位置…");
       } else {
         const url = URL.createObjectURL(new Blob([text], { type: "application/json;charset=utf-8" }));
         const a = document.createElement("a"); a.href = url; a.download = fn; a.click();
@@ -6000,13 +6106,14 @@
           <label class="pp-set-row" style="margin-top:10px"><span>鼠标模式</span><select id="ppSetMouse" class="pp-set-input"><option value="native" ${ui.mouseMode === "native" ? "selected" : ""}>原生</option><option value="game" ${ui.mouseMode === "game" ? "selected" : ""}>游戏</option></select></label>
         </section>
         <section class="pp-set-card pp-update-card">
-          <div class="pp-set-title">更新检查</div>
-          <div class="pp-update-current">当前版本 <b id="ppUpdateCurrent">${esc(updateCurrentVersion())}</b></div>
+          <div class="pp-set-title pp-update-head"><span>更新检查</span><em id="ppUpdateCurrent" title="当前版本">${esc(updateCurrentVersion())}</em></div>
           <label class="pp-set-check"><input id="ppSetAutoUpdate" type="checkbox" ${autoCheck ? "checked" : ""}> 启动时自动检查更新</label>
-          <div class="pp-update-status" id="ppUpdateStatus">尚未检查更新</div>
-          <div class="pp-update-actions">
-            <button type="button" class="pp-btn" id="ppSetCheckUpdate">检查更新</button>
-            <button type="button" class="pp-btn primary" id="ppSetInstallUpdate" hidden>下载并更新</button>
+          <div class="pp-update-row">
+            <div class="pp-update-actions">
+              <button type="button" class="pp-btn" id="ppSetCheckUpdate">检查更新</button>
+              <button type="button" class="pp-btn primary" id="ppSetInstallUpdate" hidden>下载并更新</button>
+            </div>
+            <div class="pp-update-status" id="ppUpdateStatus">尚未检查更新</div>
           </div>
         </section>
         </div>
@@ -6244,7 +6351,7 @@
       const fn = `PetitPlanet-map-${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}.png`;
       if (hasHost()) {
         postHost({ type: "exportMap", dataUrl: url, filename: fn });
-        toast(`已生成地图 PNG（${cw}×${ch}，含边距 ${margin}px）`);
+        toast(`已生成地图 PNG（${cw}×${ch}），请在保存对话框中选择位置…`);
       } else {
         const a = document.createElement("a"); a.href = url; a.download = fn; a.click();
         toast("已导出地图 PNG");
@@ -6253,6 +6360,12 @@
       toast("导出失败：" + (err && err.message ? err.message : err));
     }
   }
+  window.ppExportResult = function (res) {
+    if (!res || typeof res !== "object") return;
+    if (res.ok) toast(res.message || "导出成功");
+    else if (res.cancelled) toast(res.message || "已取消导出");
+    else toast("导出失败：" + (res.error || res.message || "未知错误"));
+  };
   window.ppExtrasOnState = onState;
   window.ppIsModalOpen = () => !!modalKey;
   window.ppOpenCodexRecipe = openCodexRecipe;

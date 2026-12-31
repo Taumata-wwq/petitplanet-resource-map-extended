@@ -261,7 +261,7 @@ def _metadata_report():
     path = Path(decode_metadata.metadata_path())
     stat = path.stat()
     key = (str(path), stat.st_mtime_ns, stat.st_size)
-    if _PREFLIGHT and _PREFLIGHT[0] == key:
+    if _PREFLIGHT and _PREFLIGHT[0] == key and SCHEMA_TYPES_PATH.is_file():
         return _PREFLIGHT[1]
     data = path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
@@ -274,7 +274,8 @@ def _metadata_report():
     if profile == 'international':
         if (cache and cache.get('audit_version') == AUDIT_VERSION
                 and cache.get('profile') == 'international'
-                and cache.get('metadata', {}).get('sha256') == digest):
+                and cache.get('metadata', {}).get('sha256') == digest
+                and SCHEMA_TYPES_PATH.is_file()):
             report = cache
         else:
             checks = {}
@@ -303,12 +304,35 @@ def _metadata_report():
                 STATE.mkdir(parents=True, exist_ok=True)
                 # The domestic decoder may have left a huge, invalid
                 # schema-types.json from an earlier failed run on the encrypted
-                # metadata. Publish only the trusted expected type indices for
-                # runtime_reader's international profile.
-                type_rows = [
+                # metadata. Preserve an existing full catalog (the shipped
+                # fallback table) and only fill missing expected entries; if
+                # there is no full catalog, publish the trusted expected subset.
+                existing_rows = []
+                try:
+                    if SCHEMA_TYPES_PATH.is_file():
+                        with gzip.open(SCHEMA_TYPES_PATH, "rt", encoding="utf8") as f:
+                            loaded = json.load(f)
+                        if isinstance(loaded, list):
+                            existing_rows = [r for r in loaded if isinstance(r, dict)]
+                except Exception:
+                    existing_rows = []
+                expected_rows = [
                     {'type_index': idx, 'namespace': ns, 'name': name}
                     for idx, (ns, name) in sorted(EXPECTED_TYPES.items())
                 ]
+                if len(existing_rows) > len(expected_rows):
+                    by_idx = {}
+                    for row in existing_rows:
+                        try:
+                            by_idx[int(row.get('type_index'))] = row
+                        except (TypeError, ValueError):
+                            continue
+                    type_rows = list(existing_rows)
+                    for row in expected_rows:
+                        if int(row['type_index']) not in by_idx:
+                            type_rows.append(row)
+                else:
+                    type_rows = expected_rows
                 _write_schema_types(type_rows)
                 _atomic_write_text(
                     SCHEMA_AUDIT_PATH,
@@ -318,7 +342,8 @@ def _metadata_report():
         _PREFLIGHT = (key, report)
         return report
     if (cache and cache.get('audit_version') == AUDIT_VERSION
-            and cache.get('metadata', {}).get('sha256') == digest):
+            and cache.get('metadata', {}).get('sha256') == digest
+            and SCHEMA_TYPES_PATH.is_file()):
         report = cache
     else:
         type_rows = []

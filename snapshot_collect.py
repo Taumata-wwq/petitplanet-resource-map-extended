@@ -195,6 +195,13 @@ def _read_json(path):
         return {}
 
 
+def _write_json_atomic(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf8") as f:
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
 def _terrain_file_valid(path):
     """A full terrain cache needs the grid and digest; a names-only stub is not
     reusable. This also repairs installs whose terrain.json was overwritten by
@@ -493,11 +500,8 @@ def capture(pid=None, refresh_terrain=False):
                     print("terrain_refresh_failed", type(te).__name__, te, flush=True)
                     terrain_ok = False
                 if terrain_ok:
-                    with open(terrain_identity_path, "w", encoding="utf8") as f:
-                        json.dump(terrain_ident, f, ensure_ascii=False, separators=(",", ":"))
-                    with open(terrain_hash_path, "w", encoding="utf8") as f:
-                        json.dump({"hash": terrain_hash}, f, ensure_ascii=False,
-                                  separators=(",", ":"))
+                    _write_json_atomic(terrain_identity_path, terrain_ident)
+                    _write_json_atomic(terrain_hash_path, {"hash": terrain_hash})
                     _cleanup_terrain_live()
                     reason = ("content_changed" if content_changed else
                               "map_changed" if map_changed else "forced")
@@ -506,11 +510,8 @@ def capture(pid=None, refresh_terrain=False):
             elif terrain_ok:
                 # No image rebuild: still persist the current map identity
                 # and content hash, and discard the scratch arrays.
-                with open(terrain_identity_path, "w", encoding="utf8") as f:
-                    json.dump(terrain_ident, f, ensure_ascii=False, separators=(",", ":"))
-                with open(terrain_hash_path, "w", encoding="utf8") as f:
-                    json.dump({"hash": terrain_hash}, f, ensure_ascii=False,
-                              separators=(",", ":"))
+                _write_json_atomic(terrain_identity_path, terrain_ident)
+                _write_json_atomic(terrain_hash_path, {"hash": terrain_hash})
                 _cleanup_terrain_live()
                 print("terrain_unchanged", terrain_ident.get("core", ""), flush=True)
             else:
@@ -587,6 +588,7 @@ def capture_codex(pid=None):
     the map state file. It is used by the Codex window's own single-capture
     control and is independent of the map's manual/auto captures.
     """
+    field_audit.preflight()
     from game_process import find_game_process, process_identity
     if pid is None:
         game_identity = find_game_process()
